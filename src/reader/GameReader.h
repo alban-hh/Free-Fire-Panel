@@ -1,0 +1,46 @@
+#pragma once
+
+#include <cstdint>
+#include "Memory.h"
+#include "shared/Shared.h"
+
+namespace reader {
+
+struct GameAddresses {
+    uint64_t base = 0;
+    uint64_t gameFacade = 0;
+    uint64_t game = 0;
+    uint64_t match = 0;
+    int chainVariant = -1;
+};
+
+enum class MatchPlayerResult {
+    Retry,
+    Lobby,
+    Ready,
+};
+
+class GameReader {
+public:
+    explicit GameReader(GuestMemory& memory) : memory_(memory) {}
+
+    bool FindGame();
+    bool ReadChain();
+    MatchPlayerResult ReadMatchPlayer(uint32_t& local) const;
+    bool ReadView(uint32_t local, float view[16]) const;
+    int BuildPlayers(uint32_t local, ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const;
+
+    uint64_t matchAddress() const { return addresses_.match; }
+    const GameAddresses& addresses() const { return addresses_; }
+
+private:
+    bool TryChain(uint32_t base, int variant, uint32_t& facade,
+                  uint32_t& statics, uint32_t& game, uint32_t& match) const;
+    bool AcceptElfCandidate(uint64_t base);
+    bool ScanCr3ForGame();
+
+    GuestMemory& memory_;
+    GameAddresses addresses_{};
+};
+
+}
