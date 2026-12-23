@@ -20,6 +20,9 @@ cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /
   user32.lib gdi32.lib psapi.lib advapi32.lib winmm.lib
 if errorlevel 1 exit /b %errorlevel%
 
+mt /nologo /manifest src\menu\FFMenu.manifest /outputresource:bin\FFMenu.exe;1
+if errorlevel 1 exit /b %errorlevel%
+
 cl /nologo /std:c++17 /EHsc /O2 /MD /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS ^
   src\reader\dllmain.cpp src\reader\Worker.cpp src\reader\Memory.cpp src\reader\GameReader.cpp ^
   src\reader\SharedWriter.cpp src\reader\Aimbot.cpp src\reader\Log.cpp ^
@@ -29,4 +32,9 @@ cl /nologo /std:c++17 /EHsc /O2 /MD /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_M
   /link /OUT:bin\FFReader.dll user32.lib
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built bin\FFMenu.exe and bin\FFReader.dll
+cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN ^
+  src\menu\BridgeDll.cpp /Fo:build\BridgeDll.obj /Fe:bin\FFBridge.dll ^
+  /link /OUT:bin\FFBridge.dll /MANIFEST:NO
+if errorlevel 1 exit /b %errorlevel%
+
+echo Built bin\FFMenu.exe, bin\FFReader.dll and bin\FFBridge.dll

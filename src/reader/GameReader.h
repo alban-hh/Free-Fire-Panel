@@ -50,6 +50,8 @@ private:
     GuestMemory& memory_;
     GameAddresses addresses_{};
     mutable NameCacheEntry nameCache_[128]{};
+    mutable ffx::Vec3 lastLocalHead_{};
+    mutable uint64_t lastLocalHeadAt_ = 0;
 };
 
 }

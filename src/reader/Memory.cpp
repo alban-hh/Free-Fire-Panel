@@ -128,6 +128,8 @@ size_t GuestMemory::PageCacheSlot(uint64_t pageAddress) const {
 
 GuestMemory::PageCacheEntry* GuestMemory::FindPage(uint64_t virtualPage) {
     PageCacheEntry* entry = &pageCache_[PageCacheSlot(virtualPage)];
+    if (entry->virtualPage == virtualPage && entry->physicalPage != 0 && entry->frameId == frameId_)
+        return entry;
     const uint64_t now = GetTickCount64();
     if (entry->virtualPage != virtualPage || entry->physicalPage == 0 ||
         now - entry->translatedAt > kTranslationTtlMs) {

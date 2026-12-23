@@ -72,15 +72,16 @@ unsigned __stdcall RunWorkerBody() {
 
     GameReader game(memory);
     auto scanForGame = [&]() {
+        shared.SetStatus(ffx::STATE_SCANNING, "Walking the game's page tables for libil2cpp.so...");
         for (;;) {
-            shared.SetStatus(ffx::STATE_SCANNING, "Walking the game's page tables for libil2cpp.so...");
             memory.BeginFrame();
             if (game.FindGame()) {
                 shared.SetGameInfo(game.addresses(), static_cast<uint32_t>(memory.preferredCpu()));
                 return;
             }
             Logf("page-table scan did not find the game chain; retrying");
-            Sleep(1000);
+            shared.TouchHeartbeat();
+            Sleep(250);
         }
     };
     scanForGame();
@@ -91,12 +92,21 @@ unsigned __stdcall RunWorkerBody() {
     int playerCount = 0;
     int chainFailures = 0;
     Aimbot aimbot(memory);
+    uint64_t lastKeepAlive = 0;
 
     for (;;) {
         const uint64_t frameStart = GetTickCount64();
+        auto keepAlive = [&]() {
+            if (frameStart - lastKeepAlive >= 150) {
+                lastKeepAlive = frameStart;
+                shared.TouchHeartbeat();
+            }
+        };
+
         memory.BeginFrame();
         aimbot.Service(*shared.data(), game.matchAddress(), players, playerCount);
         if (!game.ReadChain()) {
+            keepAlive();
             if (++chainFailures >= 300) {
                 aimbot.Reset();
                 playerCount = 0;
@@ -124,17 +134,20 @@ unsigned __stdcall RunWorkerBody() {
             continue;
         }
         if (playerResult != MatchPlayerResult::Ready) {
+            keepAlive();
             Sleep(5);
             continue;
         }
 
         float view[16]{};
         if (!game.ReadView(local, view)) {
+            keepAlive();
             Sleep(5);
             continue;
         }
         const int count = game.BuildPlayers(local, view, static_cast<int>(shared.data()->maxDistance), players);
         if (count < 0) {
+            keepAlive();
             Sleep(5);
             continue;
         }

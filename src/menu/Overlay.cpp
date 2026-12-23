@@ -297,9 +297,8 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
     if (!valid[BONE_HEAD]) return;
 
     float top = sy[BONE_HEAD], bottom = top;
-    for (int b = BONE_KNEE_A; b <= BONE_HAND_WEAPON; ++b)
+    for (int b : {BONE_HIPS, BONE_KNEE_A, BONE_KNEE_B, BONE_FOOT_A, BONE_FOOT_B})
         if (valid[b]) bottom = std::max(bottom, sy[b]);
-    if (valid[BONE_HIPS]) bottom = std::max(bottom, sy[BONE_HIPS]);
     if (bottom < top + 8.0f) return;
 
     const float boxHeight = bottom - top;
@@ -323,38 +322,19 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
             if (valid[a] && valid[b]) add(sx[a], sy[a], sx[b], sy[b]);
         };
 
-        const Vec3& shoulderA = player.bones[BONE_SHOULDER_A];
-        const Vec3& shoulderB = player.bones[BONE_SHOULDER_B];
-        const Vec3& hips = player.bones[BONE_HIPS];
-        if (valid[BONE_SHOULDER_A] && valid[BONE_SHOULDER_B] && valid[BONE_HIPS]) {
-            const Vec3 neck{(shoulderA.x + shoulderB.x) * 0.5f,
-                            (shoulderA.y + shoulderB.y) * 0.5f,
-                            (shoulderA.z + shoulderB.z) * 0.5f};
-            const Vec3 side{(shoulderB.x - shoulderA.x) * 0.3f,
-                            (shoulderB.y - shoulderA.y) * 0.3f,
-                            (shoulderB.z - shoulderA.z) * 0.3f};
-            const Vec3 hipA{hips.x - side.x, hips.y - side.y, hips.z - side.z};
-            const Vec3 hipB{hips.x + side.x, hips.y + side.y, hips.z + side.z};
-            float nx = 0, ny = 0, hax = 0, hay = 0, hbx = 0, hby = 0;
-            if (ProjectPoint(snapshot_.view, neck, halfWidth, halfHeight, nx, ny) &&
-                ProjectPoint(snapshot_.view, hipA, halfWidth, halfHeight, hax, hay) &&
-                ProjectPoint(snapshot_.view, hipB, halfWidth, halfHeight, hbx, hby)) {
-                add(sx[BONE_HEAD], sy[BONE_HEAD], nx, ny);
-                add(nx, ny, sx[BONE_HIPS], sy[BONE_HIPS]);
-                add(nx, ny, sx[BONE_SHOULDER_A], sy[BONE_SHOULDER_A]);
-                add(nx, ny, sx[BONE_SHOULDER_B], sy[BONE_SHOULDER_B]);
-                boneSegment(BONE_SHOULDER_A, BONE_ELBOW_A);
-                boneSegment(BONE_ELBOW_A, BONE_HAND_A);
-                boneSegment(BONE_SHOULDER_B, BONE_ELBOW_B);
-                boneSegment(BONE_ELBOW_B, BONE_HAND_B);
-                add(sx[BONE_HIPS], sy[BONE_HIPS], hax, hay);
-                add(sx[BONE_HIPS], sy[BONE_HIPS], hbx, hby);
-                if (valid[BONE_KNEE_A]) add(hax, hay, sx[BONE_KNEE_A], sy[BONE_KNEE_A]);
-                if (valid[BONE_KNEE_B]) add(hbx, hby, sx[BONE_KNEE_B], sy[BONE_KNEE_B]);
-                boneSegment(BONE_KNEE_A, BONE_FOOT_A);
-                boneSegment(BONE_KNEE_B, BONE_FOOT_B);
-            }
-        }
+        const int spineTop = valid[BONE_NECK] ? BONE_NECK : BONE_HEAD;
+        if (valid[BONE_NECK]) boneSegment(BONE_HEAD, BONE_NECK);
+        boneSegment(spineTop, BONE_HIPS);
+        boneSegment(BONE_SHOULDER_A, spineTop);
+        boneSegment(BONE_SHOULDER_B, spineTop);
+        boneSegment(BONE_SHOULDER_A, BONE_ELBOW_A);
+        boneSegment(BONE_ELBOW_A, BONE_HAND_A);
+        boneSegment(BONE_SHOULDER_B, BONE_ELBOW_B);
+        boneSegment(BONE_ELBOW_B, BONE_HAND_B);
+        boneSegment(BONE_HIPS, BONE_KNEE_A);
+        boneSegment(BONE_KNEE_A, BONE_FOOT_A);
+        boneSegment(BONE_HIPS, BONE_KNEE_B);
+        boneSegment(BONE_KNEE_B, BONE_FOOT_B);
         DrawSegments(dc, segments, segmentCount, shadowPen_, thinPens_[colorIndex]);
     }
 

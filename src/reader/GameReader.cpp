@@ -32,12 +32,15 @@ bool IsNearView(const float m[16], const ffx::Vec3& point) {
     if (!std::isfinite(cw) || cw < 0.001f) return false;
     const float nx = cx / cw, ny = cy / cw;
     return std::isfinite(nx) && std::isfinite(ny) &&
-           nx >= -0.2f && nx <= 1.2f && ny >= -0.2f && ny <= 1.2f;
+           nx >= -1.2f && nx <= 1.2f && ny >= -1.2f && ny <= 1.2f;
 }
+
+constexpr int32_t MAX_BONE_INDEX = 32768;
 
 bool AccumulateHierarchy(reader::GuestMemory& memory, uint32_t transforms, uint32_t parents,
                          int32_t index, ffx::Vec3& result) {
-    if (!transforms || !parents || index < 0) return false;
+    if (!IsUserPointer(transforms) || !IsUserPointer(parents) || index < 0 || index > MAX_BONE_INDEX)
+        return false;
     reader::BoneTransform current{};
     int32_t parent = -1;
     if (!memory.Read(static_cast<uint64_t>(transforms) + static_cast<uint64_t>(index) * 0x30,
@@ -46,7 +49,8 @@ bool AccumulateHierarchy(reader::GuestMemory& memory, uint32_t transforms, uint3
         return false;
 
     ffx::Vec3 position = current.position;
-    for (int iteration = 0; parent >= 0 && iteration < 49; ++iteration) {
+    for (int iteration = 0; parent >= 0 && iteration < 32; ++iteration) {
+        if (parent > MAX_BONE_INDEX) return false;
         reader::BoneTransform parentTransform{};
         if (!memory.Read(static_cast<uint64_t>(transforms) + static_cast<uint64_t>(parent) * 0x30,
                          &parentTransform, sizeof(parentTransform)))
@@ -62,10 +66,13 @@ bool AccumulateHierarchy(reader::GuestMemory& memory, uint32_t transforms, uint3
             parentTransform.position.y + rotated.y,
             parentTransform.position.z + rotated.z,
         };
-        if (!memory.ReadI32(static_cast<uint64_t>(parents) + static_cast<uint64_t>(parent) * 4, parent))
+        const int32_t currentIndex = parent;
+        if (!memory.ReadI32(static_cast<uint64_t>(parents) + static_cast<uint64_t>(parent) * 4, parent) ||
+            parent == currentIndex || parent < -1)
             return false;
     }
 
+    if (parent >= 0) return false;
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
         std::fabs(position.x) > 1000000.0f || std::fabs(position.y) > 1000000.0f ||
         std::fabs(position.z) > 1000000.0f)
@@ -76,7 +83,7 @@ bool AccumulateHierarchy(reader::GuestMemory& memory, uint32_t transforms, uint3
 
 bool ReadBoneFromManager(reader::GuestMemory& memory, uint32_t matrixManager,
                          int32_t index, ffx::Vec3& result) {
-    if (!IsUserPointer(matrixManager) || index < 0 || index > 1000000) return false;
+    if (!IsUserPointer(matrixManager) || index < 0 || index > MAX_BONE_INDEX) return false;
     uint32_t transforms = 0, parents = 0;
     if (!memory.ReadU32(static_cast<uint64_t>(matrixManager) + 0x18, transforms) ||
         !memory.ReadU32(static_cast<uint64_t>(matrixManager) + 0x1C, parents))
@@ -284,7 +291,7 @@ bool GameReader::FindGame() {
     std::memset(nameCache_, 0, sizeof(nameCache_));
     uint64_t tried[32]{};
     int triedCount = 0;
-    for (int round = 0; round < 160; ++round) {
+    for (int round = 0; round < 12; ++round) {
         for (int cpu = 0; cpu < memory_.cpuCount(); ++cpu) {
             const uint64_t cr3 = memory_.Cr3ForCpu(cpu);
             if (!cr3) continue;
@@ -363,7 +370,15 @@ int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistan
         return -1;
 
     ffx::Vec3 localHead{};
-    const bool haveLocalHead = ReadBoneWorld(memory_, local, BONE_OFFSETS[ffx::BONE_HEAD], localHead);
+    bool haveLocalHead = ReadBoneWorld(memory_, local, BONE_OFFSETS[ffx::BONE_HEAD], localHead);
+    const uint64_t now = GetTickCount64();
+    if (haveLocalHead) {
+        lastLocalHead_ = localHead;
+        lastLocalHeadAt_ = now;
+    } else if (now - lastLocalHeadAt_ < 500) {
+        localHead = lastLocalHead_;
+        haveLocalHead = true;
+    }
     int output = 0;
     for (uint32_t i = 0; i < count && output < ffx::MAX_PLAYERS; ++i) {
         const uint64_t entry = static_cast<uint64_t>(entries) + 0x10 + static_cast<uint64_t>(i) * 0x10;

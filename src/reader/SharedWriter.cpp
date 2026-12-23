@@ -56,6 +56,13 @@ void SharedWriter::SetStatus(uint32_t state, const char* text, uint32_t error) {
     lastState_ = state;
 }
 
+void SharedWriter::TouchHeartbeat() {
+    if (!view_) return;
+    BeginWrite();
+    view_->heartbeatCounter = GetTickCount64();
+    EndWrite();
+}
+
 void SharedWriter::SetVmInfo(uint64_t pVM, uint64_t pVCpu, uint32_t cpuCount) {
     BeginWrite();
     view_->pVM = pVM;

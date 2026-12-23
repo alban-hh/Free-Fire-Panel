@@ -204,7 +204,7 @@ void App::ConnectionTick() {
         const uint64_t now = GetTickCount64();
         if (now - lastInjectTick_ >= 3000) {
             lastInjectTick_ = now;
-            lastInjectionOk_ = InjectLibrary(pid, readerDll_);
+            lastInjectionOk_ = InjectLibrary(pid, readerDll_, lastInjectError_, lastInjectStage_);
             shared_.Open();
         }
     }
@@ -226,7 +226,7 @@ void App::RenderTick() {
     ffx::SharedState next{};
     snapshotValid_ = shared_.Read(next);
     if (snapshotValid_ && next.state == ffx::STATE_IN_MATCH &&
-        GetTickCount64() - next.heartbeatCounter > 1500) {
+        GetTickCount64() - next.heartbeatCounter > 3000) {
         snapshotValid_ = false;
     }
     if (snapshotValid_) snapshot_ = next;
@@ -243,11 +243,15 @@ void App::UpdateStatusText() {
     if (!target_) {
         text = L"MSI Player (Pie64) not found.\nStart the emulator and Free Fire, then wait a second.";
     } else if (!shared_.IsOpen()) {
-        const wchar_t* detail = lastInjectTick_ == 0 ? L"Connecting / injecting the reader..."
-                             : lastInjectionOk_ ? L"Reader injected — waiting for shared state..."
-                                                : L"Injection failed — retrying (run as administrator).";
         wchar_t buffer[256]{};
-        std::swprintf(buffer, 256, L"MSI Player PID %lu found.\n%s", targetPid_, detail);
+        if (lastInjectTick_ == 0) {
+            std::swprintf(buffer, 256, L"MSI Player PID %lu found.\nConnecting / injecting the reader...", targetPid_);
+        } else if (lastInjectionOk_) {
+            std::swprintf(buffer, 256, L"MSI Player PID %lu found.\nReader injected — waiting for shared state...", targetPid_);
+        } else {
+            std::swprintf(buffer, 256, L"MSI Player PID %lu found.\nInjection failed (stage %d, error %lu) — retrying.",
+                          targetPid_, lastInjectStage_, lastInjectError_);
+        }
         text = buffer;
     } else if (!snapshotValid_) {
         text = L"Reader connected. Waiting for a clean snapshot...";

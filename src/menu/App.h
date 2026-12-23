@@ -37,6 +37,8 @@ private:
     uint64_t tickCount_ = 0;
     bool snapshotValid_ = false;
     bool lastInjectionOk_ = false;
+    DWORD lastInjectError_ = 0;
+    int lastInjectStage_ = 0;
     wchar_t readerDll_[MAX_PATH]{};
     ffx::SharedState snapshot_{};
 };

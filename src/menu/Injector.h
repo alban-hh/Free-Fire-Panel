@@ -4,6 +4,6 @@
 
 namespace menu {
 
-bool InjectLibrary(DWORD processId, const wchar_t* dllPath);
+bool InjectLibrary(DWORD processId, const wchar_t* dllPath, DWORD& errorCode, int& stage);
 
 }

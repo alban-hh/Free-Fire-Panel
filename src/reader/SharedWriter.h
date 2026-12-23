@@ -12,6 +12,7 @@ public:
 
     bool Create();
     void SetStatus(uint32_t state, const char* text, uint32_t error = 0);
+    void TouchHeartbeat();
     void SetVmInfo(uint64_t pVM, uint64_t pVCpu, uint32_t cpuCount);
     void SetGameInfo(const GameAddresses& addresses, uint32_t cpuId);
     void PublishEmpty(uint32_t state, const char* status, const GameAddresses& addresses);
