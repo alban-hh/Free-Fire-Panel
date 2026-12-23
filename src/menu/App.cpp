@@ -3,7 +3,9 @@
 #include "MenuIds.h"
 #include "UiUtils.h"
 
+#include <algorithm>
 #include <cwchar>
+#include <mmsystem.h>
 
 namespace {
 
@@ -105,11 +107,13 @@ int App::Run(HINSTANCE instance, int showCommand) {
     RegisterHotKey(window, HOTKEY_TOGGLE_ESP, 0, VK_F8);
     ShowWindow(window, showCommand);
     UpdateWindow(window);
+    const bool timerPeriodSet = timeBeginPeriod(1) == TIMERR_NOERROR;
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    if (timerPeriodSet) timeEndPeriod(1);
     DestroyFonts();
     return static_cast<int>(message.wParam);
 }
@@ -221,6 +225,10 @@ void App::UpdateAimbotCommand() {
 void App::RenderTick() {
     ffx::SharedState next{};
     snapshotValid_ = shared_.Read(next);
+    if (snapshotValid_ && next.state == ffx::STATE_IN_MATCH &&
+        GetTickCount64() - next.heartbeatCounter > 1500) {
+        snapshotValid_ = false;
+    }
     if (snapshotValid_) snapshot_ = next;
     UpdateAimbotCommand();
     ++tickCount_;
@@ -274,7 +282,8 @@ void App::UpdateOverlay() {
     options.names = IsChecked(window_, IDC_NAMES);
     options.health = IsChecked(window_, IDC_HEALTH);
     options.team = IsChecked(window_, IDC_TEAM);
-    options.maxDistance = GetDlgItemInt(window_, IDC_DIST, nullptr, FALSE);
+    options.maxDistance = std::min<int>(GetDlgItemInt(window_, IDC_DIST, nullptr, FALSE), 5000);
+    shared_.SetMaxDistance(options.maxDistance);
     overlay_.Present(window_, IsChecked(window_, IDC_ENABLE), target_,
                      IsChecked(window_, IDC_STREAMER), snapshot_, snapshotValid_, options);
 }
@@ -285,7 +294,7 @@ LRESULT App::HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         window_ = window;
         CreateMenuControls(window);
         overlay_.Create(instance_, fontBody_);
-        SetTimer(window, TIMER_RENDER, 16, nullptr);
+        SetTimer(window, TIMER_RENDER, 8, nullptr);
         ConnectionTick();
         UpdateStatusText();
         UpdateOverlay();

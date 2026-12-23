@@ -30,6 +30,7 @@ bool SharedWriter::Create() {
     view_->magic = ffx::SHARED_MAGIC;
     view_->version = ffx::SHARED_VERSION;
     view_->pid = GetCurrentProcessId();
+    view_->maxDistance = 350;
     SetStatus(ffx::STATE_STARTING, "FFReader started");
     return true;
 }

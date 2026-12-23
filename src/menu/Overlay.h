@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <string>
 #include "shared/Shared.h"
 
 namespace menu {
@@ -25,18 +26,45 @@ public:
                  const OverlayOptions& options);
 
 private:
+    static constexpr int NAME_CACHE_SIZE = 96;
+
+    struct CachedName {
+        uint64_t address = 0;
+        char utf8[ffx::NAME_LENGTH]{};
+        std::wstring wide;
+        SIZE size{0, 0};
+    };
+
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    void UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode);
-    void Draw(HDC dc, int width, int height) const;
-    void DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) const;
+    bool UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode);
+    bool EnsureBackbuffer(int width, int height);
+    void Draw(HDC dc, int width, int height);
+    void DrawContent(HDC dc, int width, int height);
+    void DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player);
+    const CachedName& GetCachedName(HDC dc, uint64_t address, const char* utf8);
 
     HWND hwnd_ = nullptr;
     HFONT font_ = nullptr;
+    HDC backDc_ = nullptr;
+    HBITMAP backBitmap_ = nullptr;
+    HGDIOBJ backOriginalBitmap_ = nullptr;
+    int backWidth_ = 0;
+    int backHeight_ = 0;
+
+    HPEN thinPens_[3]{};
+    HPEN shadowPen_ = nullptr;
+    HBRUSH colorBrushes_[3]{};
+    HBRUSH blackBrush_ = nullptr;
+    HBRUSH healthBackBrush_ = nullptr;
+
     bool shown_ = false;
     bool streamerMode_ = false;
     bool snapshotValid_ = false;
     ffx::SharedState snapshot_{};
     OverlayOptions options_{};
+
+    CachedName nameCache_[NAME_CACHE_SIZE]{};
+    int nextNameSlot_ = 0;
 };
 
 }

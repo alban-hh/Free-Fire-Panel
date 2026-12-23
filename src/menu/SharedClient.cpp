@@ -61,6 +61,12 @@ bool SharedClient::Read(ffx::SharedState& out) const {
     return false;
 }
 
+void SharedClient::SetMaxDistance(int meters) {
+    if (!view_ || meters < 0) return;
+    const uint32_t value = static_cast<uint32_t>(meters);
+    if (view_->maxDistance != value) view_->maxDistance = value;
+}
+
 void SharedClient::SetAim(bool held) {
     if (!view_) return;
     if (held) {

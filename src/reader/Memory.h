@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace reader {
 
@@ -17,6 +18,8 @@ enum class MemoryInitError {
 
 class GuestMemory {
 public:
+    GuestMemory() : pageCache_(kPageCacheSize) {}
+
     MemoryInitError LoadExports();
     MemoryInitError CaptureVm();
     bool CollectCpus();
@@ -28,6 +31,7 @@ public:
     bool ReadI32(uint64_t address, int32_t& value);
     bool ReadPointer(uint64_t address, uint32_t& value);
 
+    void BeginFrame();
     void SetCr3(uint64_t cr3);
     void SetPreferredCpu(int cpu) { preferredCpu_ = cpu; }
     void ClearPageCache();
@@ -45,11 +49,18 @@ private:
     using VmmGetCpuByIdFn = void* (__cdecl*)(void*, int);
     using CpumGetGuestCr3Fn = uint64_t (__cdecl*)(void*);
 
+    static constexpr size_t kPageCacheSize = 8192;
+    static constexpr uint64_t kTranslationTtlMs = 250;
+
     struct PageCacheEntry {
-        uint64_t virtualPage;
-        uint64_t physicalPage;
+        uint64_t virtualPage = 0;
+        uint64_t physicalPage = 0;
+        uint64_t translatedAt = 0;
+        uint32_t frameId = 0;
+        uint8_t data[4096];
     };
 
+    PageCacheEntry* FindPage(uint64_t virtualPage);
     bool TranslatePage(uint64_t pageAddress, uint64_t& physicalPage) const;
     bool ReadPhysical64(uint64_t address, uint64_t& value) const;
     size_t PageCacheSlot(uint64_t pageAddress) const;
@@ -65,7 +76,8 @@ private:
     int cpuCount_ = 0;
     int preferredCpu_ = 0;
     uint64_t guestCr3_ = 0;
-    PageCacheEntry pageCache_[8192]{};
+    uint32_t frameId_ = 1;
+    std::vector<PageCacheEntry> pageCache_;
 };
 
 }

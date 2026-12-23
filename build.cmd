@@ -17,7 +17,7 @@ cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /
   src\menu\SharedClient.cpp src\menu\UiUtils.cpp build\FFMenu.res ^
   /I src /Fo:build\ /Fe:bin\FFMenu.exe ^
   /link /SUBSYSTEM:WINDOWS /OUT:bin\FFMenu.exe /MANIFEST:NO ^
-  user32.lib gdi32.lib psapi.lib advapi32.lib
+  user32.lib gdi32.lib psapi.lib advapi32.lib winmm.lib
 if errorlevel 1 exit /b %errorlevel%
 
 cl /nologo /std:c++17 /EHsc /O2 /MD /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS ^

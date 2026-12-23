@@ -28,7 +28,8 @@ public:
     bool ReadChain();
     MatchPlayerResult ReadMatchPlayer(uint32_t& local) const;
     bool ReadView(uint32_t local, float view[16]) const;
-    int BuildPlayers(uint32_t local, ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const;
+    int BuildPlayers(uint32_t local, const float view[16], int maxDistance,
+                     ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const;
 
     uint64_t matchAddress() const { return addresses_.match; }
     const GameAddresses& addresses() const { return addresses_; }
@@ -38,9 +39,17 @@ private:
                   uint32_t& statics, uint32_t& game, uint32_t& match) const;
     bool AcceptElfCandidate(uint64_t base);
     bool ScanCr3ForGame();
+    void ReadCachedName(uint32_t player, char out[ffx::NAME_LENGTH]) const;
+
+    struct NameCacheEntry {
+        uint32_t player = 0;
+        uint64_t readAt = 0;
+        char name[ffx::NAME_LENGTH]{};
+    };
 
     GuestMemory& memory_;
     GameAddresses addresses_{};
+    mutable NameCacheEntry nameCache_[128]{};
 };
 
 }

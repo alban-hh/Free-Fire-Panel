@@ -13,6 +13,12 @@ constexpr COLORREF COLOR_KNOCKED = RGB(255, 190, 60);
 constexpr COLORREF COLOR_SHADOW = RGB(0, 0, 0);
 constexpr wchar_t OVERLAY_CLASS[] = L"FFExternalOverlayWindow";
 
+COLORREF ColorForIndex(int index) {
+    if (index == 1) return COLOR_TEAM;
+    if (index == 2) return COLOR_KNOCKED;
+    return COLOR_ENEMY;
+}
+
 struct GameViewport {
     int width = 0;
     int height = 0;
@@ -22,6 +28,10 @@ struct GameViewport {
 struct ViewportSearch {
     HWND best = nullptr;
     LONG bestArea = 0;
+};
+
+struct Segment {
+    int x1, y1, x2, y2;
 };
 
 BOOL CALLBACK FindViewportProc(HWND window, LPARAM parameter) {
@@ -52,13 +62,15 @@ bool GetGameViewport(HWND targetWindow, GameViewport& viewport) {
     return true;
 }
 
-bool ProjectPoint(const float m[16], const ffx::Vec3& point, int width, int height, float& x, float& y) {
+bool ProjectPoint(const float m[16], const ffx::Vec3& point, float halfWidth, float halfHeight,
+                  float& x, float& y) {
     const float cx = point.x * m[0] + point.y * m[4] + point.z * m[8] + m[12];
     const float cy = point.x * m[1] + point.y * m[5] + point.z * m[9] + m[13];
     const float cw = point.x * m[3] + point.y * m[7] + point.z * m[11] + m[15];
     if (cw < 0.001f) return false;
-    x = static_cast<float>(width) * 0.5f + (cx / cw) * (static_cast<float>(width) * 0.5f);
-    y = static_cast<float>(height) * 0.5f - (cy / cw) * (static_cast<float>(height) * 0.5f);
+    const float invW = 1.0f / cw;
+    x = halfWidth + cx * invW * halfWidth;
+    y = halfHeight - cy * invW * halfHeight;
     return std::isfinite(x) && std::isfinite(y) &&
            std::fabs(x) < 50000.0f && std::fabs(y) < 50000.0f;
 }
@@ -67,22 +79,24 @@ bool IsZeroVec(const ffx::Vec3& v) {
     return std::fabs(v.x) < 0.0001f && std::fabs(v.y) < 0.0001f && std::fabs(v.z) < 0.0001f;
 }
 
-void DrawSpan(HDC dc, int x1, int y1, int x2, int y2, COLORREF color, int thickness) {
-    HPEN pen = CreatePen(PS_SOLID, thickness, color);
-    HGDIOBJ old = SelectObject(dc, pen);
-    MoveToEx(dc, x1, y1, nullptr);
-    LineTo(dc, x2, y2);
-    SelectObject(dc, old);
-    DeleteObject(pen);
+void DrawSegments(HDC dc, const Segment* segments, int count, HPEN shadowPen, HPEN colorPen) {
+    if (count <= 0) return;
+    HGDIOBJ oldPen = SelectObject(dc, shadowPen);
+    for (int i = 0; i < count; ++i) {
+        MoveToEx(dc, segments[i].x1, segments[i].y1, nullptr);
+        LineTo(dc, segments[i].x2, segments[i].y2);
+    }
+    SelectObject(dc, colorPen);
+    for (int i = 0; i < count; ++i) {
+        MoveToEx(dc, segments[i].x1, segments[i].y1, nullptr);
+        LineTo(dc, segments[i].x2, segments[i].y2);
+    }
+    SelectObject(dc, oldPen);
 }
 
-void DrawLine(HDC dc, float x1, float y1, float x2, float y2, COLORREF color) {
-    const int ix1 = static_cast<int>(std::lround(x1));
-    const int iy1 = static_cast<int>(std::lround(y1));
-    const int ix2 = static_cast<int>(std::lround(x2));
-    const int iy2 = static_cast<int>(std::lround(y2));
-    DrawSpan(dc, ix1, iy1, ix2, iy2, COLOR_SHADOW, 5);
-    DrawSpan(dc, ix1, iy1, ix2, iy2, color, 2);
+bool SameOptions(const menu::OverlayOptions& a, const menu::OverlayOptions& b) {
+    return a.boxes == b.boxes && a.skeleton == b.skeleton && a.names == b.names &&
+           a.health == b.health && a.team == b.team && a.maxDistance == b.maxDistance;
 }
 
 }
@@ -109,6 +123,14 @@ bool Overlay::Create(HINSTANCE instance, HFONT font) {
         nullptr, nullptr, instance, this);
     if (!hwnd_) return false;
     SetLayeredWindowAttributes(hwnd_, RGB(0, 0, 0), 255, LWA_COLORKEY);
+
+    for (int i = 0; i < 3; ++i) {
+        thinPens_[i] = CreatePen(PS_SOLID, 2, ColorForIndex(i));
+        colorBrushes_[i] = CreateSolidBrush(ColorForIndex(i));
+    }
+    shadowPen_ = CreatePen(PS_SOLID, 5, COLOR_SHADOW);
+    blackBrush_ = CreateSolidBrush(RGB(0, 0, 0));
+    healthBackBrush_ = CreateSolidBrush(RGB(20, 20, 20));
     return true;
 }
 
@@ -117,20 +139,50 @@ void Overlay::Destroy() {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
+    if (backDc_) {
+        if (backOriginalBitmap_) SelectObject(backDc_, backOriginalBitmap_);
+        DeleteDC(backDc_);
+        backDc_ = nullptr;
+    }
+    if (backBitmap_) {
+        DeleteObject(backBitmap_);
+        backBitmap_ = nullptr;
+    }
+    backOriginalBitmap_ = nullptr;
+    backWidth_ = backHeight_ = 0;
     shown_ = false;
+
+    for (int i = 0; i < 3; ++i) {
+        if (thinPens_[i]) DeleteObject(thinPens_[i]);
+        if (colorBrushes_[i]) DeleteObject(colorBrushes_[i]);
+        thinPens_[i] = nullptr;
+        colorBrushes_[i] = nullptr;
+    }
+    if (shadowPen_) DeleteObject(shadowPen_);
+    if (blackBrush_) DeleteObject(blackBrush_);
+    if (healthBackBrush_) DeleteObject(healthBackBrush_);
+    shadowPen_ = nullptr;
+    blackBrush_ = nullptr;
+    healthBackBrush_ = nullptr;
 }
 
 void Overlay::Present(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode,
                       const ffx::SharedState& snapshot, bool snapshotValid,
                       const OverlayOptions& options) {
+    const bool contentChanged = snapshot_.frameCounter != snapshot.frameCounter ||
+                                snapshot_.state != snapshot.state ||
+                                snapshot_.playerCount != snapshot.playerCount ||
+                                snapshotValid_ != snapshotValid;
+    const bool optionsChanged = !SameOptions(options_, options);
     snapshot_ = snapshot;
     snapshotValid_ = snapshotValid;
     options_ = options;
-    UpdatePlacement(menuWindow, enabled, targetWindow, streamerMode);
-    if (shown_) InvalidateRect(hwnd_, nullptr, FALSE);
+    const bool placementChanged = UpdatePlacement(menuWindow, enabled, targetWindow, streamerMode);
+    if (shown_ && (contentChanged || optionsChanged || placementChanged))
+        InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void Overlay::UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode) {
+bool Overlay::UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode) {
     if (hwnd_ && streamerMode != streamerMode_) {
         SetWindowDisplayAffinity(hwnd_, streamerMode ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
         streamerMode_ = streamerMode;
@@ -144,8 +196,9 @@ void Overlay::UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, 
         if (shown_) {
             ShowWindow(hwnd_, SW_HIDE);
             shown_ = false;
+            return true;
         }
-        return;
+        return false;
     }
 
     RECT current{};
@@ -161,36 +214,85 @@ void Overlay::UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, 
             SetWindowPos(menuWindow, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    return changed;
 }
 
-void Overlay::Draw(HDC dc, int width, int height) const {
+bool Overlay::EnsureBackbuffer(int width, int height) {
+    if (backDc_ && backBitmap_ && backWidth_ == width && backHeight_ == height) return true;
+    if (!backDc_) backDc_ = CreateCompatibleDC(nullptr);
+    if (!backDc_) return false;
+
+    HDC screen = GetDC(nullptr);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    if (screen) ReleaseDC(nullptr, screen);
+    if (!bitmap) return false;
+
+    if (backOriginalBitmap_) SelectObject(backDc_, backOriginalBitmap_);
+    if (backBitmap_) DeleteObject(backBitmap_);
+    backBitmap_ = bitmap;
+    backOriginalBitmap_ = SelectObject(backDc_, backBitmap_);
+    backWidth_ = width;
+    backHeight_ = height;
+    return true;
+}
+
+void Overlay::Draw(HDC dc, int width, int height) {
+    if (EnsureBackbuffer(width, height)) {
+        DrawContent(backDc_, width, height);
+        BitBlt(dc, 0, 0, width, height, backDc_, 0, 0, SRCCOPY);
+    } else {
+        DrawContent(dc, width, height);
+    }
+}
+
+void Overlay::DrawContent(HDC dc, int width, int height) {
     RECT all{0, 0, width, height};
-    HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
-    FillRect(dc, &all, black);
-    DeleteObject(black);
+    FillRect(dc, &all, blackBrush_);
     if (!snapshotValid_ || snapshot_.state != ffx::STATE_IN_MATCH || snapshot_.playerCount == 0)
         return;
 
-    HFONT oldFont = static_cast<HFONT>(SelectObject(dc, font_));
+    HGDIOBJ oldFont = SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
     const int count = std::min<int>(snapshot_.playerCount, ffx::MAX_PLAYERS);
     for (int i = 0; i < count; ++i) DrawPlayer(dc, width, height, snapshot_.players[i]);
     SelectObject(dc, oldFont);
 }
 
-void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) const {
+const Overlay::CachedName& Overlay::GetCachedName(HDC dc, uint64_t address, const char* utf8) {
+    int slot = -1, freeSlot = -1;
+    for (int i = 0; i < NAME_CACHE_SIZE; ++i) {
+        if (nameCache_[i].address == address) {
+            if (std::strcmp(nameCache_[i].utf8, utf8) == 0) return nameCache_[i];
+            slot = i;
+            break;
+        }
+        if (!nameCache_[i].address && freeSlot < 0) freeSlot = i;
+    }
+    if (slot < 0) slot = freeSlot >= 0 ? freeSlot : (nextNameSlot_++ % NAME_CACHE_SIZE);
+
+    CachedName& entry = nameCache_[slot];
+    entry.address = address;
+    entry.utf8[0] = 0;
+    strncpy_s(entry.utf8, utf8, _TRUNCATE);
+    entry.wide = Utf8ToWide(entry.utf8);
+    GetTextExtentPoint32W(dc, entry.wide.c_str(), static_cast<int>(entry.wide.size()), &entry.size);
+    return entry;
+}
+
+void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) {
     using namespace ffx;
     if ((player.flags & FLAG_TEAMMATE) && !options_.team) return;
     if (player.flags & FLAG_DEAD) return;
     if (options_.maxDistance > 0 && player.distance > static_cast<float>(options_.maxDistance)) return;
 
-    const COLORREF color = (player.flags & FLAG_TEAMMATE) ? COLOR_TEAM :
-                           (player.flags & FLAG_KNOCKED) ? COLOR_KNOCKED : COLOR_ENEMY;
+    const int colorIndex = (player.flags & FLAG_TEAMMATE) ? 1 : (player.flags & FLAG_KNOCKED) ? 2 : 0;
     float sx[MAX_BONE_POINTS]{}, sy[MAX_BONE_POINTS]{};
     bool valid[MAX_BONE_POINTS]{};
+    const float halfWidth = static_cast<float>(width) * 0.5f;
+    const float halfHeight = static_cast<float>(height) * 0.5f;
     for (int b = 0; b < MAX_BONE_POINTS; ++b) {
         if (!IsZeroVec(player.bones[b]))
-            valid[b] = ProjectPoint(snapshot_.view, player.bones[b], width, height, sx[b], sy[b]);
+            valid[b] = ProjectPoint(snapshot_.view, player.bones[b], halfWidth, halfHeight, sx[b], sy[b]);
     }
     if (!valid[BONE_HEAD]) return;
 
@@ -208,9 +310,19 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
     if (right < -32 || left > width + 32 || bottomY < -32 || topY > height + 32) return;
 
     if (options_.skeleton && (player.flags & FLAG_SKELETON_VALID)) {
-        auto segment = [&](int a, int b) {
-            if (valid[a] && valid[b]) DrawLine(dc, sx[a], sy[a], sx[b], sy[b], color);
+        Segment segments[20]{};
+        int segmentCount = 0;
+        auto add = [&](float x1, float y1, float x2, float y2) {
+            if (segmentCount < 20)
+                segments[segmentCount++] = {static_cast<int>(std::lround(x1)),
+                                            static_cast<int>(std::lround(y1)),
+                                            static_cast<int>(std::lround(x2)),
+                                            static_cast<int>(std::lround(y2))};
         };
+        auto boneSegment = [&](int a, int b) {
+            if (valid[a] && valid[b]) add(sx[a], sy[a], sx[b], sy[b]);
+        };
+
         const Vec3& shoulderA = player.bones[BONE_SHOULDER_A];
         const Vec3& shoulderB = player.bones[BONE_SHOULDER_B];
         const Vec3& hips = player.bones[BONE_HIPS];
@@ -224,36 +336,35 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
             const Vec3 hipA{hips.x - side.x, hips.y - side.y, hips.z - side.z};
             const Vec3 hipB{hips.x + side.x, hips.y + side.y, hips.z + side.z};
             float nx = 0, ny = 0, hax = 0, hay = 0, hbx = 0, hby = 0;
-            if (ProjectPoint(snapshot_.view, neck, width, height, nx, ny) &&
-                ProjectPoint(snapshot_.view, hipA, width, height, hax, hay) &&
-                ProjectPoint(snapshot_.view, hipB, width, height, hbx, hby)) {
-                DrawLine(dc, sx[BONE_HEAD], sy[BONE_HEAD], nx, ny, color);
-                DrawLine(dc, nx, ny, sx[BONE_HIPS], sy[BONE_HIPS], color);
-                DrawLine(dc, nx, ny, sx[BONE_SHOULDER_A], sy[BONE_SHOULDER_A], color);
-                DrawLine(dc, nx, ny, sx[BONE_SHOULDER_B], sy[BONE_SHOULDER_B], color);
-                segment(BONE_SHOULDER_A, BONE_ELBOW_A);
-                segment(BONE_ELBOW_A, BONE_HAND_A);
-                segment(BONE_SHOULDER_B, BONE_ELBOW_B);
-                segment(BONE_ELBOW_B, BONE_HAND_B);
-                DrawLine(dc, sx[BONE_HIPS], sy[BONE_HIPS], hax, hay, color);
-                DrawLine(dc, sx[BONE_HIPS], sy[BONE_HIPS], hbx, hby, color);
-                if (valid[BONE_KNEE_A]) DrawLine(dc, hax, hay, sx[BONE_KNEE_A], sy[BONE_KNEE_A], color);
-                if (valid[BONE_KNEE_B]) DrawLine(dc, hbx, hby, sx[BONE_KNEE_B], sy[BONE_KNEE_B], color);
-                segment(BONE_KNEE_A, BONE_FOOT_A);
-                segment(BONE_KNEE_B, BONE_FOOT_B);
+            if (ProjectPoint(snapshot_.view, neck, halfWidth, halfHeight, nx, ny) &&
+                ProjectPoint(snapshot_.view, hipA, halfWidth, halfHeight, hax, hay) &&
+                ProjectPoint(snapshot_.view, hipB, halfWidth, halfHeight, hbx, hby)) {
+                add(sx[BONE_HEAD], sy[BONE_HEAD], nx, ny);
+                add(nx, ny, sx[BONE_HIPS], sy[BONE_HIPS]);
+                add(nx, ny, sx[BONE_SHOULDER_A], sy[BONE_SHOULDER_A]);
+                add(nx, ny, sx[BONE_SHOULDER_B], sy[BONE_SHOULDER_B]);
+                boneSegment(BONE_SHOULDER_A, BONE_ELBOW_A);
+                boneSegment(BONE_ELBOW_A, BONE_HAND_A);
+                boneSegment(BONE_SHOULDER_B, BONE_ELBOW_B);
+                boneSegment(BONE_ELBOW_B, BONE_HAND_B);
+                add(sx[BONE_HIPS], sy[BONE_HIPS], hax, hay);
+                add(sx[BONE_HIPS], sy[BONE_HIPS], hbx, hby);
+                if (valid[BONE_KNEE_A]) add(hax, hay, sx[BONE_KNEE_A], sy[BONE_KNEE_A]);
+                if (valid[BONE_KNEE_B]) add(hbx, hby, sx[BONE_KNEE_B], sy[BONE_KNEE_B]);
+                boneSegment(BONE_KNEE_A, BONE_FOOT_A);
+                boneSegment(BONE_KNEE_B, BONE_FOOT_B);
             }
         }
+        DrawSegments(dc, segments, segmentCount, shadowPen_, thinPens_[colorIndex]);
     }
 
     if (options_.boxes) {
-        HPEN pen = CreatePen(PS_SOLID, 2, color);
-        HGDIOBJ oldPen = SelectObject(dc, pen);
+        HGDIOBJ oldPen = SelectObject(dc, thinPens_[colorIndex]);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         Rectangle(dc, static_cast<int>(left), static_cast<int>(topY),
                   static_cast<int>(right), static_cast<int>(bottomY));
         SelectObject(dc, oldBrush);
         SelectObject(dc, oldPen);
-        DeleteObject(pen);
     }
 
     if (options_.health && player.health > 0) {
@@ -261,26 +372,23 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
         const int barTop = static_cast<int>(topY);
         const int barBottom = static_cast<int>(bottomY);
         const int barHeight = std::max(1, barBottom - barTop);
-        RECT back{barX, barTop, barX + 4, barBottom};
-        RECT fill{barX, barBottom, barX + 4, barBottom};
         const float ratio = std::min(1.0f, std::max(0.0f, static_cast<float>(player.health) / 200.0f));
-        fill.top = barBottom - static_cast<int>(std::lround(barHeight * ratio));
-        SetBkColor(dc, RGB(20, 20, 20));
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &back, L"", 0, nullptr);
-        SetBkColor(dc, color);
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &fill, L"", 0, nullptr);
+        RECT back{barX, barTop, barX + 4, barBottom};
+        RECT fill{barX, barBottom - static_cast<int>(std::lround(barHeight * ratio)), barX + 4, barBottom};
+        FillRect(dc, &back, healthBackBrush_);
+        FillRect(dc, &fill, colorBrushes_[colorIndex]);
     }
 
-    const std::wstring name = options_.names ? Utf8ToWide(player.name) : L"";
-    if (!name.empty()) {
-        SIZE textSize{};
-        GetTextExtentPoint32W(dc, name.c_str(), static_cast<int>(name.size()), &textSize);
-        const int textX = static_cast<int>((left + right) * 0.5f) - textSize.cx / 2;
-        const int textY = static_cast<int>(topY) - textSize.cy - 4;
-        SetTextColor(dc, RGB(0, 0, 0));
-        TextOutW(dc, textX + 1, textY + 1, name.c_str(), static_cast<int>(name.size()));
-        SetTextColor(dc, color);
-        TextOutW(dc, textX, textY, name.c_str(), static_cast<int>(name.size()));
+    if (options_.names && player.name[0]) {
+        const CachedName& cached = GetCachedName(dc, player.address, player.name);
+        if (!cached.wide.empty()) {
+            const int textX = static_cast<int>((left + right) * 0.5f) - cached.size.cx / 2;
+            const int textY = static_cast<int>(topY) - cached.size.cy - 4;
+            SetTextColor(dc, RGB(0, 0, 0));
+            TextOutW(dc, textX + 1, textY + 1, cached.wide.c_str(), static_cast<int>(cached.wide.size()));
+            SetTextColor(dc, ColorForIndex(colorIndex));
+            TextOutW(dc, textX, textY, cached.wide.c_str(), static_cast<int>(cached.wide.size()));
+        }
     }
 }
 

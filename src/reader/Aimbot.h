@@ -12,6 +12,7 @@ public:
 
     void Service(const ffx::SharedState& shared, uint64_t matchAddress,
                  const ffx::PlayerSnapshot* players, int playerCount);
+    void Reset() { RestoreAll(); }
 
 private:
     struct SwapState {

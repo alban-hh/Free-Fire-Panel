@@ -96,7 +96,7 @@ struct SharedState {
     uint32_t cpuId;
     uint32_t playerCount;
     uint32_t enemyCount;
-    uint32_t reserved0;
+    uint32_t maxDistance;
     float view[16];
     uint64_t heartbeatCounter;
     uint64_t frameCounter;

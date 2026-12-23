@@ -15,11 +15,24 @@ bool IsUserPointer(uint32_t value) {
 
 ffx::Vec3 RotateByQuaternion(const float q[4], const ffx::Vec3& v) {
     const float x = q[0], y = q[1], z = q[2], w = q[3];
+    const float tx = 2.0f * (y * v.z - z * v.y);
+    const float ty = 2.0f * (z * v.x - x * v.z);
+    const float tz = 2.0f * (x * v.y - y * v.x);
     return {
-        v.x * (1 - 2 * (y * y + z * z)) + v.y * 2 * (x * y - w * z) + v.z * 2 * (x * z + w * y),
-        v.x * 2 * (x * y + w * z) + v.y * (1 - 2 * (x * x + z * z)) + v.z * 2 * (y * z - w * x),
-        v.x * 2 * (x * z - w * y) + v.y * 2 * (y * z + w * x) + v.z * (1 - 2 * (x * x + y * y)),
+        v.x + w * tx + (y * tz - z * ty),
+        v.y + w * ty + (z * tx - x * tz),
+        v.z + w * tz + (x * ty - y * tx),
     };
+}
+
+bool IsNearView(const float m[16], const ffx::Vec3& point) {
+    const float cx = point.x * m[0] + point.y * m[4] + point.z * m[8] + m[12];
+    const float cy = point.x * m[1] + point.y * m[5] + point.z * m[9] + m[13];
+    const float cw = point.x * m[3] + point.y * m[7] + point.z * m[11] + m[15];
+    if (!std::isfinite(cw) || cw < 0.001f) return false;
+    const float nx = cx / cw, ny = cy / cw;
+    return std::isfinite(nx) && std::isfinite(ny) &&
+           nx >= -0.2f && nx <= 1.2f && ny >= -0.2f && ny <= 1.2f;
 }
 
 bool AccumulateHierarchy(reader::GuestMemory& memory, uint32_t transforms, uint32_t parents,
@@ -129,7 +142,7 @@ uint32_t ReadWeaponId(reader::GuestMemory& memory, uint32_t player) {
     return memory.ReadU32(static_cast<uint64_t>(data) + OFF_WEAPON_ID, id) ? id : 0;
 }
 
-void ReadPlayerName(reader::GuestMemory& memory, uint32_t player, char out[ffx::NAME_LENGTH]) {
+void ReadPlayerNameRaw(reader::GuestMemory& memory, uint32_t player, char out[ffx::NAME_LENGTH]) {
     out[0] = 0;
     uint32_t stringObject = 0;
     int32_t length = 0;
@@ -268,6 +281,7 @@ bool GameReader::ScanCr3ForGame() {
 }
 
 bool GameReader::FindGame() {
+    std::memset(nameCache_, 0, sizeof(nameCache_));
     uint64_t tried[32]{};
     int triedCount = 0;
     for (int round = 0; round < 160; ++round) {
@@ -325,7 +339,22 @@ bool GameReader::ReadView(uint32_t local, float view[16]) const {
     return true;
 }
 
-int GameReader::BuildPlayers(uint32_t local, ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const {
+void GameReader::ReadCachedName(uint32_t player, char out[ffx::NAME_LENGTH]) const {
+    out[0] = 0;
+    NameCacheEntry& entry = nameCache_[(player * 2654435761u) >> 25];
+    const uint64_t now = GetTickCount64();
+    if (entry.player == player && now - entry.readAt < 2000) {
+        std::memcpy(out, entry.name, ffx::NAME_LENGTH);
+        return;
+    }
+    ReadPlayerNameRaw(memory_, player, entry.name);
+    entry.player = player;
+    entry.readAt = now;
+    std::memcpy(out, entry.name, ffx::NAME_LENGTH);
+}
+
+int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistance,
+                             ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const {
     uint32_t dictionary = 0, entries = 0, count = 0;
     if (!memory_.ReadPointer(addresses_.game + OFF_DICTIONARY_ENTITIES, dictionary) ||
         !memory_.ReadU32(static_cast<uint64_t>(dictionary) + 0x0C, entries) ||
@@ -364,6 +393,11 @@ int GameReader::BuildPlayers(uint32_t local, ffx::PlayerSnapshot out[ffx::MAX_PL
             }
         }
 
+        if (p.flags & ffx::FLAG_DEAD) {
+            ++output;
+            continue;
+        }
+
         uint32_t shadow = 0;
         int32_t xpose = 0;
         if (memory_.ReadPointer(static_cast<uint64_t>(player) + OFF_PLAYER_SHADOW_BASE, shadow) &&
@@ -371,25 +405,27 @@ int GameReader::BuildPlayers(uint32_t local, ffx::PlayerSnapshot out[ffx::MAX_PL
             p.flags |= ffx::FLAG_KNOCKED;
 
         p.health = ReadHealth(memory_, player);
-        ReadPlayerName(memory_, player, p.name);
+        ReadCachedName(player, p.name);
         if (p.name[0]) p.flags |= ffx::FLAG_NAME_READ;
         p.weaponId = ReadWeaponId(memory_, player);
         if (p.weaponId) p.flags |= ffx::FLAG_WEAPON_READ;
 
-        int bones = 0;
-        bool headValid = false;
-        for (int b = 0; b < ffx::MAX_BONE_POINTS; ++b) {
-            if (ReadBoneWorld(memory_, player, BONE_OFFSETS[b], p.bones[b])) {
-                ++bones;
-                if (b == ffx::BONE_HEAD) headValid = true;
-            }
-        }
-        if (bones >= 2) p.flags |= ffx::FLAG_SKELETON_VALID;
+        bool headValid = ReadBoneWorld(memory_, player, BONE_OFFSETS[ffx::BONE_HEAD],
+                                       p.bones[ffx::BONE_HEAD]);
+        bool needBones = headValid && IsNearView(view, p.bones[ffx::BONE_HEAD]);
         if (haveLocalHead && headValid) {
             const ffx::Vec3& head = p.bones[ffx::BONE_HEAD];
             const float dx = head.x - localHead.x, dy = head.y - localHead.y, dz = head.z - localHead.z;
             p.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (maxDistance > 0 && p.distance > static_cast<float>(maxDistance)) needBones = false;
         }
+
+        int bones = headValid ? 1 : 0;
+        if (needBones) {
+            for (int b = 1; b < ffx::MAX_BONE_POINTS; ++b)
+                if (ReadBoneWorld(memory_, player, BONE_OFFSETS[b], p.bones[b])) ++bones;
+        }
+        if (bones >= 2) p.flags |= ffx::FLAG_SKELETON_VALID;
         ++output;
     }
     return output;
