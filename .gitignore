@@ -1,0 +1,7 @@
+/bin/
+/build/
+/.vs/
+*.log
+*.obj
+*.res
+*.map
