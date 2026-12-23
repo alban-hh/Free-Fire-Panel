@@ -1,0 +1,8 @@
+#pragma once
+
+#define MOD_VERSION_MAJOR 1
+#define MOD_VERSION_MINOR 0
+#define MOD_VERSION_PATCH 0
+#define MOD_VERSION_BUILD 0
+#define MOD_VERSION_STRING "1.0.0"
+#define MOD_VERSION_WSTRING L"1.0.0"

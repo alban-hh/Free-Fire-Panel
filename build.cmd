@@ -9,18 +9,18 @@ if exist build rd /s /q build
 if not exist bin mkdir bin
 mkdir build
 
-rc /nologo /fo build\FFMenu.res src\menu\FFMenu.rc
+rc /nologo /i src\menu /fo build\FFMenu.res src\menu\FFMenu.rc
 if errorlevel 1 exit /b %errorlevel%
 
 cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
   src\menu\main.cpp src\menu\App.cpp src\menu\Injector.cpp src\menu\Overlay.cpp ^
   src\menu\SharedClient.cpp src\menu\UiUtils.cpp build\FFMenu.res ^
-  /I src /Fo:build\ /Fe:bin\FFMenu.exe ^
-  /link /SUBSYSTEM:WINDOWS /OUT:bin\FFMenu.exe /MANIFEST:NO ^
+  /I src /Fo:build\ /Fe:bin\BaniRegedit.exe ^
+  /link /SUBSYSTEM:WINDOWS /OUT:bin\BaniRegedit.exe /MANIFEST:NO ^
   user32.lib gdi32.lib psapi.lib advapi32.lib winmm.lib
 if errorlevel 1 exit /b %errorlevel%
 
-mt /nologo /manifest src\menu\FFMenu.manifest /outputresource:bin\FFMenu.exe;1
+mt /nologo /manifest src\menu\FFMenu.manifest /outputresource:bin\BaniRegedit.exe;1
 if errorlevel 1 exit /b %errorlevel%
 
 cl /nologo /std:c++17 /EHsc /O2 /MD /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS ^
@@ -37,4 +37,4 @@ cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /LD /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_M
   /link /OUT:bin\FFBridge.dll /MANIFEST:NO
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built bin\FFMenu.exe, bin\FFReader.dll and bin\FFBridge.dll
+echo Built bin\BaniRegedit.exe, bin\FFReader.dll and bin\FFBridge.dll

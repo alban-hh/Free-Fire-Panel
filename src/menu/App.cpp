@@ -2,6 +2,7 @@
 #include "Injector.h"
 #include "MenuIds.h"
 #include "UiUtils.h"
+#include "Version.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -85,7 +86,7 @@ int App::Run(HINSTANCE instance, int showCommand) {
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = MENU_CLASS;
     if (!RegisterClassExW(&wc)) {
-        MessageBoxW(nullptr, L"Could not register the menu window.", L"FF External", MB_ICONERROR);
+        MessageBoxW(nullptr, L"Could not register the menu window.", L"Bani Regedit", MB_ICONERROR);
         DestroyFonts();
         return 1;
     }
@@ -94,12 +95,12 @@ int App::Run(HINSTANCE instance, int showCommand) {
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     const DWORD exStyle = WS_EX_APPWINDOW | WS_EX_TOPMOST;
     AdjustWindowRectEx(&rect, style, FALSE, exStyle);
-    HWND window = CreateWindowExW(exStyle, MENU_CLASS, L"FF External — MSI Player ESP",
+    HWND window = CreateWindowExW(exStyle, MENU_CLASS, L"Bani Regedit v" MOD_VERSION_WSTRING,
                                   style, CW_USEDEFAULT, CW_USEDEFAULT,
                                   rect.right - rect.left, rect.bottom - rect.top,
                                   nullptr, nullptr, instance, this);
     if (!window) {
-        MessageBoxW(nullptr, L"Could not create the menu window.", L"FF External", MB_ICONERROR);
+        MessageBoxW(nullptr, L"Could not create the menu window.", L"Bani Regedit", MB_ICONERROR);
         DestroyFonts();
         return 1;
     }
@@ -142,7 +143,7 @@ void App::CreateMenuControls(HWND window) {
         return control;
     };
 
-    add(L"STATIC", L"FF EXTERNAL  /  MSI APP PLAYER", SS_LEFT, 20, 14, 440, 32, IDC_HEADER, fontHeader_);
+    add(L"STATIC", L"BANI REGEDIT  /  MSI PLAYER", SS_LEFT, 20, 14, 440, 32, IDC_HEADER, fontHeader_);
     add(L"STATIC", L"Free Fire 1.135.1  •  build 2019121489  •  arm32", SS_LEFT, 21, 48, 440, 20,
         IDC_SUBTITLE, fontSmall_);
     add(L"STATIC", L"Connecting...", SS_LEFT | SS_NOPREFIX | WS_BORDER, 20, 76, 440, 58, IDC_STATUS, fontBody_);
