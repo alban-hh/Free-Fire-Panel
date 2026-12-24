@@ -412,8 +412,8 @@ void App::UpdateOverlay() {
     options.team = team_;
     options.lines = lines_;
     options.counter = counter_;
-    options.maxDistance = std::min<int>(static_cast<int>(maxDistance_), 5000);
-    if (snapshotValid_) shared_.SetMaxDistance(options.maxDistance);
+    options.colorIndex = espColor_;
+    if (shared_.IsOpen()) shared_.SetMaxDistance(0);
     overlay_.Present(window_, espEnabled_, target_, streamer_, snapshot_, snapshotValid_, options);
 }
 
@@ -453,9 +453,9 @@ void App::DrawEspPage(shell::ui::Controls& ui) {
     ui.checks({{"Boxes", &boxes_}, {"Skeleton", &skeleton_}});
     ui.checks({{"Names", &names_}, {"Health", &health_}});
     ui.checks({{"Snaplines", &lines_}, {"Counter", &counter_}});
+    ui.swatches("ESP color", espColor_);
     ui.toggle("Show teammates", team_);
     ui.toggle("Hide from screen capture", streamer_);
-    ui.slider("Max distance (0 = all)", maxDistance_, 0.f, 1000.f, 10.f, "%.0f m");
 }
 
 void App::DrawAimbotPage(shell::ui::Controls& ui) {

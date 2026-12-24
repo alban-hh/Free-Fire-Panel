@@ -123,6 +123,12 @@ void SharedWriter::PublishMatch(uint32_t local, int count, int enemyCount, const
     ++view_->frameCounter;
     strncpy_s(view_->status, "In match", _TRUNCATE);
     EndWrite();
+    if (lastState_ != ffx::STATE_IN_MATCH) {
+        Logf("enter match: players=%d enemies=%d local=0x%X match=0x%llX game=0x%llX",
+             safeCount, enemyCount, local,
+             static_cast<unsigned long long>(addresses.match),
+             static_cast<unsigned long long>(addresses.game));
+    }
     lastState_ = ffx::STATE_IN_MATCH;
 }
 

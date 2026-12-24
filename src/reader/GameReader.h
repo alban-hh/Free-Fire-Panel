@@ -33,7 +33,7 @@ public:
 
     uint64_t matchAddress() const { return addresses_.match; }
     const GameAddresses& addresses() const { return addresses_; }
-    void InvalidateChain() { addresses_.match = 0; addresses_.game = 0; addresses_.gameFacade = 0; lastLocalHeadAt_ = 0; }
+    void InvalidateChain() { addresses_.match = 0; addresses_.game = 0; addresses_.gameFacade = 0; lastLocalHeadAt_ = 0; dictPathLen_ = 0; }
 
 private:
     bool TryChain(uint32_t base, int variant, uint32_t& facade,
@@ -41,6 +41,8 @@ private:
     bool AcceptElfCandidate(uint64_t base);
     bool ScanCr3ForGame();
     void ReadCachedName(uint32_t player, char out[ffx::NAME_LENGTH]) const;
+    bool ResolvePlayerDictionary(uint32_t local, uint32_t& dictionary) const;
+    bool FollowDictPath(uint32_t local, uint32_t& dictionary) const;
 
     struct NameCacheEntry {
         uint32_t player = 0;
@@ -53,6 +55,18 @@ private:
     mutable NameCacheEntry nameCache_[128]{};
     mutable ffx::Vec3 lastLocalHead_{};
     mutable uint64_t lastLocalHeadAt_ = 0;
+    struct HeadCacheEntry {
+        uint32_t player = 0;
+        uint64_t readAt = 0;
+        ffx::Vec3 head{};
+    };
+    mutable HeadCacheEntry headCache_[128]{};
+    mutable int dictRootKind_ = 0;
+    mutable uint32_t dictPath_[3]{};
+    mutable int dictPathLen_ = 0;
+    mutable uint32_t dictStride_ = 0x10;
+    mutable uint32_t dictValOff_ = 0x0C;
+    mutable uint64_t lastDictSearchAt_ = 0;
 };
 
 }

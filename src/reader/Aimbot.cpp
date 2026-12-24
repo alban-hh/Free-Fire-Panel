@@ -2,8 +2,6 @@
 #include "Log.h"
 #include "Offsets.h"
 
-#include <cstring>
-
 namespace reader {
 
 Aimbot::~Aimbot() {
@@ -37,12 +35,6 @@ void Aimbot::RestoreAll() {
         else ++i;
     }
     if (previous > 0 && count_ == 0) Logf("aimbot restored all enemy colliders");
-}
-
-void Aimbot::Reset() {
-    RestoreAll();
-    count_ = 0;
-    memset(swaps_, 0, sizeof(swaps_));
 }
 
 void Aimbot::Service(const ffx::SharedState& shared, uint64_t matchAddress,

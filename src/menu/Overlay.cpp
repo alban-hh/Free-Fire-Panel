@@ -7,16 +7,25 @@
 
 namespace {
 
-constexpr COLORREF COLOR_ENEMY = RGB(255, 78, 92);
 constexpr COLORREF COLOR_TEAM = RGB(75, 235, 155);
 constexpr COLORREF COLOR_KNOCKED = RGB(255, 190, 60);
 constexpr COLORREF COLOR_SHADOW = RGB(0, 0, 0);
+constexpr COLORREF COLOR_HEALTH = RGB(55, 225, 105);
+constexpr COLORREF ESP_PRESETS[] = {
+    RGB(255, 78, 92),  RGB(205, 95, 255), RGB(60, 215, 255),
+    RGB(255, 210, 60), RGB(255, 140, 50), RGB(245, 245, 245),
+};
 constexpr wchar_t OVERLAY_CLASS[] = L"FFExternalOverlayWindow";
+
+COLORREF EspColor(int index) {
+    constexpr int count = static_cast<int>(sizeof(ESP_PRESETS) / sizeof(ESP_PRESETS[0]));
+    return ESP_PRESETS[index >= 0 && index < count ? index : 0];
+}
 
 COLORREF ColorForIndex(int index) {
     if (index == 1) return COLOR_TEAM;
     if (index == 2) return COLOR_KNOCKED;
-    return COLOR_ENEMY;
+    return EspColor(0);
 }
 
 struct GameViewport {
@@ -97,7 +106,7 @@ void DrawSegments(HDC dc, const Segment* segments, int count, HPEN shadowPen, HP
 bool SameOptions(const menu::OverlayOptions& a, const menu::OverlayOptions& b) {
     return a.boxes == b.boxes && a.skeleton == b.skeleton && a.names == b.names &&
            a.health == b.health && a.team == b.team && a.lines == b.lines &&
-           a.counter == b.counter && a.maxDistance == b.maxDistance;
+           a.counter == b.counter && a.colorIndex == b.colorIndex;
 }
 
 }
@@ -129,12 +138,13 @@ bool Overlay::Create(HINSTANCE instance, HFONT font) {
     SetLayeredWindowAttributes(hwnd_, RGB(0, 0, 0), 255, LWA_COLORKEY);
 
     for (int i = 0; i < 3; ++i) {
-        thinPens_[i] = CreatePen(PS_SOLID, 2, ColorForIndex(i));
-        colorBrushes_[i] = CreateSolidBrush(ColorForIndex(i));
+        thinPens_[i] = CreatePen(PS_SOLID, 2, i == 0 ? EspColor(0) : ColorForIndex(i));
+        colorBrushes_[i] = CreateSolidBrush(i == 0 ? EspColor(0) : ColorForIndex(i));
     }
     shadowPen_ = CreatePen(PS_SOLID, 5, COLOR_SHADOW);
     blackBrush_ = CreateSolidBrush(RGB(0, 0, 0));
     healthBackBrush_ = CreateSolidBrush(RGB(20, 20, 20));
+    healthBrush_ = CreateSolidBrush(COLOR_HEALTH);
     return true;
 }
 
@@ -165,11 +175,14 @@ void Overlay::Destroy() {
     if (shadowPen_) DeleteObject(shadowPen_);
     if (blackBrush_) DeleteObject(blackBrush_);
     if (healthBackBrush_) DeleteObject(healthBackBrush_);
+    if (healthBrush_) DeleteObject(healthBrush_);
     if (counterFont_) DeleteObject(counterFont_);
     counterFont_ = nullptr;
     shadowPen_ = nullptr;
     blackBrush_ = nullptr;
     healthBackBrush_ = nullptr;
+    healthBrush_ = nullptr;
+    appliedColorIndex_ = -1;
 }
 
 void Overlay::Present(HWND menuWindow, bool enabled, HWND targetWindow, bool streamerMode,
@@ -216,9 +229,6 @@ bool Overlay::UpdatePlacement(HWND menuWindow, bool enabled, HWND targetWindow, 
         SetWindowPos(hwnd_, HWND_TOPMOST, viewport.origin.x, viewport.origin.y,
                      viewport.width, viewport.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         shown_ = true;
-        if (menuWindow && IsWindowVisible(menuWindow))
-            SetWindowPos(menuWindow, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     return changed;
 }
@@ -252,6 +262,13 @@ void Overlay::Draw(HDC dc, int width, int height) {
 }
 
 void Overlay::DrawContent(HDC dc, int width, int height) {
+    if (appliedColorIndex_ != options_.colorIndex) {
+        if (thinPens_[0]) DeleteObject(thinPens_[0]);
+        if (colorBrushes_[0]) DeleteObject(colorBrushes_[0]);
+        thinPens_[0] = CreatePen(PS_SOLID, 2, EspColor(options_.colorIndex));
+        colorBrushes_[0] = CreateSolidBrush(EspColor(options_.colorIndex));
+        appliedColorIndex_ = options_.colorIndex;
+    }
     RECT all{0, 0, width, height};
     FillRect(dc, &all, blackBrush_);
     if (!snapshotValid_ || snapshot_.state != ffx::STATE_IN_MATCH) return;
@@ -259,14 +276,19 @@ void Overlay::DrawContent(HDC dc, int width, int height) {
     HGDIOBJ oldFont = SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
     const int count = std::min<int>(snapshot_.playerCount, ffx::MAX_PLAYERS);
-    int enemiesDrawn = 0;
-    for (int i = 0; i < count; ++i)
-        if (DrawPlayer(dc, width, height, snapshot_.players[i])) ++enemiesDrawn;
+    int totalEnemies = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto& p = snapshot_.players[i];
+        if ((p.flags & ffx::FLAG_TEAMMATE) == 0 && (p.flags & ffx::FLAG_DEAD) == 0 &&
+            !IsZeroVec(p.bones[ffx::BONE_HEAD]) && p.distance <= 200.0f)
+            ++totalEnemies;
+        DrawPlayer(dc, width, height, p);
+    }
 
     if (options_.counter) {
         HGDIOBJ oldFontObj = SelectObject(dc, counterFont_ ? counterFont_ : font_);
         wchar_t text[32]{};
-        swprintf_s(text, L"Enemies: %d", enemiesDrawn);
+        swprintf_s(text, L"Enemies: %d", totalEnemies);
         SIZE size{};
         GetTextExtentPoint32W(dc, text, static_cast<int>(wcslen(text)), &size);
         const int x = width / 2 - size.cx / 2;
@@ -303,11 +325,10 @@ const Overlay::CachedName& Overlay::GetCachedName(HDC dc, uint64_t address, cons
     return entry;
 }
 
-bool Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) {
+void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) {
     using namespace ffx;
-    if ((player.flags & FLAG_TEAMMATE) && !options_.team) return false;
-    if (player.flags & FLAG_DEAD) return false;
-    if (options_.maxDistance > 0 && player.distance > static_cast<float>(options_.maxDistance)) return false;
+    if ((player.flags & FLAG_TEAMMATE) && !options_.team) return;
+    if (player.flags & FLAG_DEAD) return;
 
     const int colorIndex = (player.flags & FLAG_TEAMMATE) ? 1 : (player.flags & FLAG_KNOCKED) ? 2 : 0;
     float sx[MAX_BONE_POINTS]{}, sy[MAX_BONE_POINTS]{};
@@ -318,27 +339,30 @@ bool Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
         if (!IsZeroVec(player.bones[b]))
             valid[b] = ProjectPoint(snapshot_.view, player.bones[b], halfWidth, halfHeight, sx[b], sy[b]);
     }
-    if (!valid[BONE_HEAD]) return false;
+    if (!valid[BONE_HEAD]) return;
 
     float top = sy[BONE_HEAD], bottom = top;
     for (int b : {BONE_HIPS, BONE_KNEE_A, BONE_KNEE_B, BONE_FOOT_A, BONE_FOOT_B})
         if (valid[b]) bottom = std::max(bottom, sy[b]);
-    if (bottom < top + 8.0f) return false;
+    if (bottom < top + 4.0f) return;
 
     const float boxHeight = bottom - top;
     const float boxWidth = boxHeight * 0.48f;
     const float left = sx[BONE_HEAD] - boxWidth * 0.5f;
     const float right = sx[BONE_HEAD] + boxWidth * 0.5f;
     const float topY = top, bottomY = bottom;
-    if (right < -32 || left > width + 32 || bottomY < -32 || topY > height + 32) return false;
+    if (right < -32 || left > width + 32 || bottomY < -32 || topY > height + 32) return;
 
     if (options_.lines && !(player.flags & FLAG_TEAMMATE)) {
-        Segment line{static_cast<int>(width * 0.5f), 0,
-                     static_cast<int>((left + right) * 0.5f), static_cast<int>(topY)};
+        const float lineEndX = std::min<float>(static_cast<float>(width) - 2,
+                                     std::max<float>(2, (left + right) * 0.5f));
+        const float lineEndY = std::min<float>(static_cast<float>(height) - 2, std::max<float>(0, topY));
+        Segment line{static_cast<int>(halfWidth), 0,
+                     static_cast<int>(lineEndX), static_cast<int>(lineEndY)};
         DrawSegments(dc, &line, 1, shadowPen_, thinPens_[0]);
     }
 
-    if (options_.skeleton && (player.flags & FLAG_SKELETON_VALID)) {
+    if (options_.skeleton) {
         Segment segments[20]{};
         int segmentCount = 0;
         auto add = [&](float x1, float y1, float x2, float y2) {
@@ -386,7 +410,7 @@ bool Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
         RECT back{barX, barTop, barX + 4, barBottom};
         RECT fill{barX, barBottom - static_cast<int>(std::lround(barHeight * ratio)), barX + 4, barBottom};
         FillRect(dc, &back, healthBackBrush_);
-        FillRect(dc, &fill, colorBrushes_[colorIndex]);
+        FillRect(dc, &fill, healthBrush_);
     }
 
     if (options_.names && player.name[0]) {
@@ -396,11 +420,10 @@ bool Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
             const int textY = static_cast<int>(topY) - cached.size.cy - 4;
             SetTextColor(dc, RGB(0, 0, 0));
             TextOutW(dc, textX + 1, textY + 1, cached.wide.c_str(), static_cast<int>(cached.wide.size()));
-            SetTextColor(dc, ColorForIndex(colorIndex));
+            SetTextColor(dc, colorIndex == 0 ? EspColor(options_.colorIndex) : ColorForIndex(colorIndex));
             TextOutW(dc, textX, textY, cached.wide.c_str(), static_cast<int>(cached.wide.size()));
         }
     }
-    return !(player.flags & FLAG_TEAMMATE);
 }
 
 LRESULT CALLBACK Overlay::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

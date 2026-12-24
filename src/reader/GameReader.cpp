@@ -32,7 +32,7 @@ bool IsNearView(const float m[16], const ffx::Vec3& point) {
     if (!std::isfinite(cw) || cw < 0.001f) return false;
     const float nx = cx / cw, ny = cy / cw;
     return std::isfinite(nx) && std::isfinite(ny) &&
-           nx >= -1.2f && nx <= 1.2f && ny >= -1.2f && ny <= 1.2f;
+           nx >= -1.5f && nx <= 1.5f && ny >= -1.5f && ny <= 1.5f;
 }
 
 constexpr int32_t MAX_BONE_INDEX = 32768;
@@ -189,6 +189,8 @@ bool GameReader::TryChain(uint32_t base, int variant, uint32_t& facade,
     return memory_.ReadU32(static_cast<uint64_t>(game) + OFF_CURRENT_MATCH, match);
 }
 
+
+
 bool GameReader::ReadChain() {
     uint32_t facade = 0, statics = 0, game = 0, match = 0;
     const uint32_t base = static_cast<uint32_t>(addresses_.base);
@@ -212,13 +214,14 @@ bool GameReader::AcceptElfCandidate(uint64_t base) {
     std::memcpy(&type, header + 16, sizeof(type));
     std::memcpy(&machine, header + 18, sizeof(machine));
     if (type != 3 || machine != 40) return false;
+
     Logf("ARM32 ELF candidate base=0x%llX CR3=0x%llX",
          static_cast<unsigned long long>(base), static_cast<unsigned long long>(memory_.guestCr3()));
 
     for (int variant = 0; variant < 3; ++variant) {
         uint32_t facade = 0, statics = 0, game = 0, match = 0;
         if (!TryChain(static_cast<uint32_t>(base), variant, facade, statics, game, match)) continue;
-        Logf("CR3 chain%d base=0x%llX facade=0x%X game=0x%X match=0x%X",
+        Logf("CR3 chain%d accepted base=0x%llX facade=0x%X game=0x%X match=0x%X",
              variant, static_cast<unsigned long long>(base), facade, game, match);
         addresses_ = {base, facade, game, match, variant};
         return true;
@@ -363,13 +366,178 @@ void GameReader::ReadCachedName(uint32_t player, char out[ffx::NAME_LENGTH]) con
     std::memcpy(out, entry.name, ffx::NAME_LENGTH);
 }
 
+namespace {
+
+bool TestDictForLocal(GuestMemory& memory, uint32_t dict, uint32_t local,
+                      uint32_t& strideOut, uint32_t& valOffOut, int& scoreOut, int& playerLikeOut) {
+    if (!IsUserPointer(dict)) return false;
+    uint32_t entries = 0, count = 0;
+    if (!memory.ReadU32(dict + 0x0C, entries) || !IsUserPointer(entries)) return false;
+    if (!memory.ReadU32(dict + 0x10, count) || count < 2 || count > 200) return false;
+
+    uint32_t words[220 * 6]{};
+    if (!memory.Read(entries + 0x10, words, static_cast<size_t>(count) * 0x18))
+        return false;
+
+    scoreOut = 0;
+    playerLikeOut = 0;
+    bool found = false;
+    const uint32_t strides[] = {0x10, 0x18, 0x14};
+    const uint32_t valOffsets[] = {0x0C, 0x08, 0x04};
+    for (uint32_t stride : strides) {
+        for (uint32_t valOff : valOffsets) {
+            int foundIndex = -1, populated = 0;
+            uint32_t samples[24]{};
+            int sampleCount = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                int32_t hash = 0;
+                uint32_t val = 0;
+                const size_t off = i * stride;
+                std::memcpy(&hash, reinterpret_cast<const uint8_t*>(words) + off, 4);
+                std::memcpy(&val, reinterpret_cast<const uint8_t*>(words) + off + valOff, 4);
+                if (hash < 0 || !IsUserPointer(val)) continue;
+                if (sampleCount < 24) samples[sampleCount++] = val;
+                ++populated;
+                if (val == local && foundIndex < 0) foundIndex = static_cast<int>(i);
+            }
+            if (foundIndex < 0 || populated < 3) continue;
+
+            int playerLike = 0;
+            for (int s = 0; s < sampleCount; ++s) {
+                uint32_t bone = 0, avatar = 0;
+                if (memory.ReadU32(samples[s] + BONE_OFFSETS[ffx::BONE_HEAD], bone) && IsUserPointer(bone))
+                    ++playerLike;
+                else if (memory.ReadU32(samples[s] + OFF_PLAYER_AVATAR_MANAGER, avatar) && IsUserPointer(avatar))
+                    ++playerLike;
+            }
+            int score = playerLike * 100 + populated;
+            if (stride == 0x10) score += 50;
+            if (valOff == 0x0C) score += 50;
+            if (!found || score > scoreOut) {
+                found = true;
+                scoreOut = score;
+                playerLikeOut = playerLike;
+                strideOut = stride;
+                valOffOut = valOff;
+            }
+        }
+    }
+    return found;
+}
+
+const char* RootName(int kind) {
+    return kind == 0 ? "game" : (kind == 1 ? "match" : "statics");
+}
+
+uint32_t RootAddrForKind(GuestMemory& memory, const GameAddresses& a, int kind) {
+    if (kind == 0) return static_cast<uint32_t>(a.game);
+    if (kind == 1) return static_cast<uint32_t>(a.match);
+    uint32_t statics = 0;
+    memory.ReadU32(a.gameFacade + OFF_STATIC_FIELDS, statics);
+    return statics;
+}
+
+}
+
+bool GameReader::FollowDictPath(uint32_t local, uint32_t& dictionary) const {
+    uint32_t cur = RootAddrForKind(memory_, addresses_, dictRootKind_);
+    if (!IsUserPointer(cur)) return false;
+    for (int k = 0; k < dictPathLen_; ++k) {
+        if (!memory_.ReadPointer(static_cast<uint64_t>(cur) + dictPath_[k], cur))
+            return false;
+    }
+    dictionary = cur;
+    uint32_t entries = 0, count = 0;
+    return memory_.ReadU32(cur + 0x0C, entries) && IsUserPointer(entries) &&
+           memory_.ReadU32(cur + 0x10, count) && count >= 2 && count <= 200;
+}
+
+bool GameReader::ResolvePlayerDictionary(uint32_t local, uint32_t& dictionary) const {
+    if (dictPathLen_ > 0 && FollowDictPath(local, dictionary)) return true;
+
+    const uint64_t now = GetTickCount64();
+    if (now - lastDictSearchAt_ < 3000) return false;
+    lastDictSearchAt_ = now;
+    dictPathLen_ = 0;
+
+    struct Parent { int rootKind; uint32_t off; uint32_t obj; };
+    Parent parents[1800]{};
+    int parentCount = 0;
+
+    int bestScore = 0, bestKind = -1, bestPathLen = 0, bestPlayerLike = 0;
+    uint32_t bestOff1 = 0, bestOff2 = 0, bestStride = 0x10, bestValOff = 0x0C;
+
+    for (int kind = 0; kind < 3; ++kind) {
+        uint32_t root = RootAddrForKind(memory_, addresses_, kind);
+        if (!IsUserPointer(root)) continue;
+        for (uint32_t off = 0; off <= 0x800; off += 4) {
+            uint32_t child = 0;
+            if (!memory_.ReadPointer(static_cast<uint64_t>(root) + off, child)) continue;
+            uint32_t stride = 0, valOff = 0;
+            int score = 0, playerLike = 0;
+            if (TestDictForLocal(memory_, child, local, stride, valOff, score, playerLike) && score > bestScore) {
+                bestScore = score;
+                bestKind = kind;
+                bestPathLen = 1;
+                bestOff1 = off;
+                bestStride = stride;
+                bestValOff = valOff;
+                bestPlayerLike = playerLike;
+            }
+            if (IsUserPointer(child) && parentCount < 1800)
+                parents[parentCount++] = {kind, off, child};
+        }
+    }
+
+    if (bestPlayerLike < 8) {
+        for (int i = 0; i < parentCount; ++i) {
+            uint8_t buf[0x400]{};
+            if (!memory_.Read(parents[i].obj, buf, sizeof(buf))) continue;
+            for (uint32_t off2 = 0; off2 <= 0x400 - 4; off2 += 4) {
+                uint32_t child = 0;
+                std::memcpy(&child, buf + off2, 4);
+                if (!IsUserPointer(child)) continue;
+                uint32_t stride = 0, valOff = 0;
+                int score = 0, playerLike = 0;
+                if (TestDictForLocal(memory_, child, local, stride, valOff, score, playerLike) && score > bestScore) {
+                    bestScore = score;
+                    bestKind = parents[i].rootKind;
+                    bestPathLen = 2;
+                    bestOff1 = parents[i].off;
+                    bestOff2 = off2;
+                    bestStride = stride;
+                    bestValOff = valOff;
+                    bestPlayerLike = playerLike;
+                }
+            }
+            if (bestPlayerLike >= 8) break;
+        }
+    }
+
+    if (bestKind < 0) {
+        Logf("PlayerDict search did not find dict containing local=0x%X", local);
+        return false;
+    }
+
+    dictRootKind_ = bestKind;
+    dictPath_[0] = bestOff1;
+    dictPath_[1] = bestOff2;
+    dictPathLen_ = bestPathLen;
+    dictStride_ = bestStride;
+    dictValOff_ = bestValOff;
+    if (!FollowDictPath(local, dictionary)) { dictPathLen_ = 0; return false; }
+    Logf("PlayerDict SELECTED root=%s pathLen=%d [0x%X, 0x%X] stride=0x%X valOff=0x%X score=%d playerLike=%d/%d",
+         RootName(bestKind), bestPathLen, bestOff1, bestOff2, bestStride, bestValOff, bestScore, bestPlayerLike, 24);
+    return true;
+}
+
 int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistance,
                              ffx::PlayerSnapshot out[ffx::MAX_PLAYERS]) const {
     uint32_t dictionary = 0, entries = 0, count = 0;
-    if (!memory_.ReadPointer(addresses_.game + OFF_DICTIONARY_ENTITIES, dictionary) ||
-        !memory_.ReadU32(static_cast<uint64_t>(dictionary) + 0x0C, entries) ||
+    if (!ResolvePlayerDictionary(local, dictionary)) return -1;
+    if (!memory_.ReadU32(static_cast<uint64_t>(dictionary) + 0x0C, entries) ||
         !memory_.ReadU32(static_cast<uint64_t>(dictionary) + 0x10, count) ||
-        entries == 0 || count == 0 || count > 1000)
+        !IsUserPointer(entries) || count == 0 || count > 200)
         return -1;
 
     ffx::Vec3 localHead{};
@@ -383,19 +551,24 @@ int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistan
         haveLocalHead = true;
     }
     int output = 0;
+    const uint32_t stride = dictStride_;
+    const uint32_t valOff = dictValOff_;
     for (uint32_t i = 0; i < count && output < ffx::MAX_PLAYERS; ++i) {
-        const uint64_t entry = static_cast<uint64_t>(entries) + 0x10 + static_cast<uint64_t>(i) * 0x10;
+        const uint64_t entry = static_cast<uint64_t>(entries) + 0x10 + static_cast<uint64_t>(i) * stride;
         int32_t hash = 0;
         uint32_t player = 0;
         if (!memory_.ReadI32(entry, hash) || hash < 0) continue;
-        if (!memory_.ReadPointer(entry + 0x0C, player) || player == local) continue;
+        if (!memory_.ReadPointer(entry + valOff, player) || player == local) continue;
+
+        uint8_t isDeadByte = 0;
+        if (memory_.Read(static_cast<uint64_t>(player) + OFF_PLAYER_IS_DEAD, &isDeadByte, 1) && isDeadByte)
+            continue;
 
         ffx::PlayerSnapshot& p = out[output];
         p = {};
         p.address = player;
-        uint8_t dead = 0;
-        if (memory_.Read(static_cast<uint64_t>(player) + OFF_PLAYER_IS_DEAD, &dead, 1) && dead)
-            p.flags |= ffx::FLAG_DEAD;
+        uint8_t dead = isDeadByte;
+        if (dead) p.flags |= ffx::FLAG_DEAD;
 
         uint32_t avatar = 0, avatarInfo = 0;
         if (memory_.ReadPointer(static_cast<uint64_t>(player) + OFF_PLAYER_AVATAR_MANAGER, avatar) &&
@@ -428,8 +601,18 @@ int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistan
         p.weaponId = ReadWeaponId(memory_, player);
         if (p.weaponId) p.flags |= ffx::FLAG_WEAPON_READ;
 
-        bool headValid = ReadBoneWorld(memory_, player, BONE_OFFSETS[ffx::BONE_HEAD],
-                                       p.bones[ffx::BONE_HEAD]);
+        bool liveHead = ReadBoneWorld(memory_, player, BONE_OFFSETS[ffx::BONE_HEAD],
+                                      p.bones[ffx::BONE_HEAD]);
+        HeadCacheEntry& hc = headCache_[(player * 2654435761u) >> 25];
+        bool headValid = liveHead;
+        if (liveHead) {
+            hc.player = player;
+            hc.head = p.bones[ffx::BONE_HEAD];
+            hc.readAt = now;
+        } else if (hc.player == player && now - hc.readAt < 250) {
+            p.bones[ffx::BONE_HEAD] = hc.head;
+            headValid = true;
+        }
         bool needBones = headValid && IsNearView(view, p.bones[ffx::BONE_HEAD]);
         if (haveLocalHead && headValid) {
             const ffx::Vec3& head = p.bones[ffx::BONE_HEAD];
@@ -438,12 +621,12 @@ int GameReader::BuildPlayers(uint32_t local, const float view[16], int maxDistan
             if (maxDistance > 0 && p.distance > static_cast<float>(maxDistance)) needBones = false;
         }
 
-        int bones = headValid ? 1 : 0;
+        int boneCount = liveHead ? 1 : 0;
         if (needBones) {
             for (int b = 1; b < ffx::MAX_BONE_POINTS; ++b)
-                if (ReadBoneWorld(memory_, player, BONE_OFFSETS[b], p.bones[b])) ++bones;
+                if (ReadBoneWorld(memory_, player, BONE_OFFSETS[b], p.bones[b])) ++boneCount;
         }
-        if (bones >= 2) p.flags |= ffx::FLAG_SKELETON_VALID;
+        if (boneCount >= 2) p.flags |= ffx::FLAG_SKELETON_VALID;
         ++output;
     }
     return output;

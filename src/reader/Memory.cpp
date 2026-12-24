@@ -69,10 +69,13 @@ bool SafeVmRunning(reader::GuestMemory::VmGetStateFn getState, reader::GuestMemo
         if (!getStateName) return state == 3;
         const char* name = getStateName(state);
         if (!name) return false;
-        const char target[] = "Running";
-        for (int i = 0; i <= 7; ++i)
-            if (name[i] != target[i]) return false;
-        return true;
+        const char target[] = "RUNNING";
+        for (int i = 0; i < 7; ++i) {
+            char c = name[i];
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            if (c != target[i]) return false;
+        }
+        return name[7] == '\0' || name[7] == '_';
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -210,33 +213,34 @@ bool GuestMemory::TranslatePage(uint64_t pageAddress, uint64_t& physicalPage) co
 }
 
 size_t GuestMemory::PageCacheSlot(uint64_t pageAddress) const {
-    return static_cast<size_t>(((pageAddress >> 12) * 0x9E3779B97F4A7C15ULL) >> 50);
+    return static_cast<size_t>(((pageAddress >> 12) * 0x9E3779B97F4A7C15ULL) >> 52);
 }
 
 GuestMemory::PageCacheEntry* GuestMemory::FindPage(uint64_t virtualPage) {
     PageCacheEntry* entry = &pageCache_[PageCacheSlot(virtualPage)];
-    if (entry->virtualPage == virtualPage && entry->frameId == frameId_) return entry;
+    if (entry->virtualPage == virtualPage && entry->physicalPage != 0 && entry->frameId == frameId_)
+        return entry;
     const uint64_t now = GetTickCount64();
     if (entry->virtualPage != virtualPage || entry->physicalPage == 0 ||
         now - entry->translatedAt > kTranslationTtlMs) {
         uint64_t physicalPage = 0;
         if (!TranslatePage(virtualPage, physicalPage)) {
-            entry->virtualPage = virtualPage;
+            entry->virtualPage = 0;
             entry->physicalPage = 0;
-            entry->translatedAt = now;
-            entry->frameId = frameId_;
-            return entry;
+            entry->frameId = 0;
+            return nullptr;
         }
         entry->virtualPage = virtualPage;
         entry->physicalPage = physicalPage;
         entry->translatedAt = now;
+        entry->frameId = 0;
     }
     entry->frameId = 0;
     return entry;
 }
 
 bool GuestMemory::Read(uint64_t address, void* buffer, size_t length) {
-    if (!vm_ || !guestCr3_ || length == 0) return false;
+    if (!vm_ || !guestCr3_ || length == 0 || !IsVmReady()) return false;
     auto* output = static_cast<uint8_t*>(buffer);
     while (length > 0) {
         const uint64_t virtualPage = address & ~0xFFFULL;
@@ -245,22 +249,12 @@ bool GuestMemory::Read(uint64_t address, void* buffer, size_t length) {
         const size_t chunk = length < pageLeft ? length : pageLeft;
 
         PageCacheEntry* entry = FindPage(virtualPage);
-        if (!entry || !entry->physicalPage) return false;
+        if (!entry) return false;
         if (entry->frameId != frameId_) {
             if (!ReadPhysical(entry->physicalPage, entry->data, sizeof(entry->data))) {
-                entry->virtualPage = 0;
                 entry->physicalPage = 0;
                 entry->frameId = 0;
-                entry = FindPage(virtualPage);
-                if (!entry || !entry->physicalPage ||
-                    !ReadPhysical(entry->physicalPage, entry->data, sizeof(entry->data))) {
-                    if (entry) {
-                        entry->virtualPage = virtualPage;
-                        entry->physicalPage = 0;
-                        entry->frameId = frameId_;
-                    }
-                    return false;
-                }
+                return false;
             }
             entry->frameId = frameId_;
         }
@@ -276,11 +270,7 @@ bool GuestMemory::WriteU32(uint64_t address, uint32_t value) {
     if (!vm_ || !pgmWrite_ || !guestCr3_ || !IsVmReady()) return false;
     PageCacheEntry* entry = FindPage(address & ~0xFFFULL);
     if (!entry || !entry->physicalPage) return false;
-    if (entry->frameId == frameId_ &&
-        std::memcmp(entry->data + (address & 0xFFFu), &value, sizeof(value)) == 0)
-        return true;
-    PgmPhysWriteFn fn = pgmWriteExt_ ? pgmWriteExt_ : pgmWrite_;
-    if (!SafePhysWrite(fn, vm_, entry->physicalPage + (address & 0xFFFu), &value, sizeof(value))) {
+    if (!SafePhysWrite(pgmWrite_, vm_, entry->physicalPage + (address & 0xFFFu), &value, sizeof(value))) {
         entry->physicalPage = 0;
         entry->frameId = 0;
         return false;

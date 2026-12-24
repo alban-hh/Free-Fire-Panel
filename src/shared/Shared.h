@@ -5,7 +5,7 @@
 namespace ffx {
 
 constexpr uint32_t SHARED_MAGIC = 0x46584550; // "FXEP" in memory
-constexpr uint32_t SHARED_VERSION = 3;
+constexpr uint32_t SHARED_VERSION = 5;
 constexpr wchar_t SHARED_NAME[] = L"Local\\FFX_ExternalShared_v1";
 constexpr int MAX_PLAYERS = 48;
 constexpr int MAX_BONE_POINTS = 16;

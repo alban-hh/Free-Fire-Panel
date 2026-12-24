@@ -14,7 +14,7 @@ struct OverlayOptions {
     bool team = false;
     bool lines = true;
     bool counter = true;
-    int maxDistance = 350;
+    int colorIndex = 0;
 };
 
 class Overlay {
@@ -42,7 +42,7 @@ private:
     bool EnsureBackbuffer(int width, int height);
     void Draw(HDC dc, int width, int height);
     void DrawContent(HDC dc, int width, int height);
-    bool DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player);
+    void DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player);
     const CachedName& GetCachedName(HDC dc, uint64_t address, const char* utf8);
 
     HWND hwnd_ = nullptr;
@@ -59,6 +59,8 @@ private:
     HBRUSH colorBrushes_[3]{};
     HBRUSH blackBrush_ = nullptr;
     HBRUSH healthBackBrush_ = nullptr;
+    HBRUSH healthBrush_ = nullptr;
+    int appliedColorIndex_ = -1;
 
     bool shown_ = false;
     bool streamerMode_ = false;

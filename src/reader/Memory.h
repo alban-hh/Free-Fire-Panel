@@ -54,7 +54,7 @@ public:
 
 private:
 
-    static constexpr size_t kPageCacheSize = 16384;
+    static constexpr size_t kPageCacheSize = 4096;
     static constexpr uint64_t kTranslationTtlMs = 1500;
 
     struct PageCacheEntry {

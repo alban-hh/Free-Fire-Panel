@@ -81,7 +81,7 @@ private:
     bool counter_ = true;
     bool streamer_ = false;
     bool aimbot_ = false;
-    float maxDistance_ = 350.0f;
+    int espColor_ = 0;
 };
 
 }

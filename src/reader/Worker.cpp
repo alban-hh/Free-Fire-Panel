@@ -114,7 +114,7 @@ unsigned __stdcall RunWorkerBody() {
             };
             auto pauseMatch = [&](uint32_t state, const char* text, int sleepMs) {
                 playerCount = 0;
-                aimbot.Service(*shared.data(), 0, nullptr, 0);
+                aimbot.Reset();
                 shared.PublishEmpty(state, text, game.addresses());
                 if (sleepMs > 0) Sleep(sleepMs);
             };
@@ -139,7 +139,8 @@ unsigned __stdcall RunWorkerBody() {
                     break;
                 }
                 keepAlive();
-                pauseMatch(ffx::STATE_SCANNING, "Reconnecting to game...", 20);
+                if (chainFailures >= 40) pauseMatch(ffx::STATE_SCANNING, "Reconnecting to game...", 20);
+                else Sleep(4);
                 continue;
             }
             chainFailures = 0;
@@ -160,7 +161,9 @@ unsigned __stdcall RunWorkerBody() {
             if (playerResult != MatchPlayerResult::Ready) {
                 ++dataFailures;
                 if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
-                pauseMatch(ffx::STATE_IN_LOBBY, "Match loading - waiting...", 50);
+                keepAlive();
+                if (dataFailures >= 40) pauseMatch(ffx::STATE_IN_LOBBY, "Match loading - waiting...", 25);
+                else Sleep(5);
                 continue;
             }
 
@@ -168,7 +171,9 @@ unsigned __stdcall RunWorkerBody() {
             if (!game.ReadView(local, view)) {
                 ++dataFailures;
                 if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
-                pauseMatch(ffx::STATE_IN_LOBBY, "Waiting for match camera...", 25);
+                keepAlive();
+                if (dataFailures >= 40) pauseMatch(ffx::STATE_IN_LOBBY, "Waiting for match camera...", 25);
+                else Sleep(4);
                 continue;
             }
 
@@ -176,7 +181,9 @@ unsigned __stdcall RunWorkerBody() {
             if (count < 0) {
                 ++dataFailures;
                 if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
-                pauseMatch(ffx::STATE_IN_LOBBY, "Match data loading...", 25);
+                keepAlive();
+                if (dataFailures >= 40) pauseMatch(ffx::STATE_IN_LOBBY, "Match data loading...", 25);
+                else Sleep(5);
                 continue;
             }
 
