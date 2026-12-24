@@ -12,6 +12,8 @@ struct OverlayOptions {
     bool names = true;
     bool health = true;
     bool team = false;
+    bool lines = true;
+    bool counter = true;
     int maxDistance = 350;
 };
 
@@ -40,11 +42,12 @@ private:
     bool EnsureBackbuffer(int width, int height);
     void Draw(HDC dc, int width, int height);
     void DrawContent(HDC dc, int width, int height);
-    void DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player);
+    bool DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player);
     const CachedName& GetCachedName(HDC dc, uint64_t address, const char* utf8);
 
     HWND hwnd_ = nullptr;
     HFONT font_ = nullptr;
+    HFONT counterFont_ = nullptr;
     HDC backDc_ = nullptr;
     HBITMAP backBitmap_ = nullptr;
     HGDIOBJ backOriginalBitmap_ = nullptr;

@@ -26,6 +26,58 @@ bool IsUserPointer(uint32_t value) {
     return value >= 0x10000u && value < 0xFFFFF000u && (value & 3u) == 0;
 }
 
+bool SafePhysRead(reader::GuestMemory::PgmPhysReadFn fn, void* vm, uint64_t address, void* buffer, size_t length) {
+    __try {
+        return fn(vm, address, buffer, length) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool SafePhysWrite(reader::GuestMemory::PgmPhysWriteFn fn, void* vm, uint64_t address, const void* buffer, size_t length) {
+    __try {
+        return fn(vm, address, const_cast<void*>(buffer), length) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* SafeGetCpu(reader::GuestMemory::VmmGetCpuByIdFn fn, void* vm, int index) {
+    __try {
+        return fn(vm, index);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+uint64_t SafeGetCr3(reader::GuestMemory::CpumGetGuestCr3Fn fn, void* cpu) {
+    __try {
+        return fn(cpu);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool SafeVmRunning(reader::GuestMemory::VmGetStateFn getState, reader::GuestMemory::VmGetStateNameFn getStateName, void* vm) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(vm, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+        return false;
+    __try {
+        const int state = getState(vm);
+        if (state < 0 || state > 31) return false;
+        if (!getStateName) return state == 3;
+        const char* name = getStateName(state);
+        if (!name) return false;
+        const char target[] = "Running";
+        for (int i = 0; i <= 7; ++i)
+            if (name[i] != target[i]) return false;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 }
 
 namespace reader {
@@ -35,8 +87,12 @@ MemoryInitError GuestMemory::LoadExports() {
     if (!vmm_) return MemoryInitError::VmmModuleMissing;
     pgmRead_ = reinterpret_cast<PgmPhysReadFn>(GetProcAddress(vmm_, "PGMPhysRead"));
     pgmWrite_ = reinterpret_cast<PgmPhysWriteFn>(GetProcAddress(vmm_, "PGMPhysSimpleWriteGCPhys"));
+    pgmReadExt_ = reinterpret_cast<PgmPhysReadFn>(GetProcAddress(vmm_, "PGMR3PhysReadExternal"));
+    pgmWriteExt_ = reinterpret_cast<PgmPhysWriteFn>(GetProcAddress(vmm_, "PGMR3PhysWriteExternal"));
     getCpuById_ = reinterpret_cast<VmmGetCpuByIdFn>(GetProcAddress(vmm_, "VMMGetCpuById"));
     getGuestCr3_ = reinterpret_cast<CpumGetGuestCr3Fn>(GetProcAddress(vmm_, "CPUMGetGuestCR3"));
+    vmGetState_ = reinterpret_cast<VmGetStateFn>(GetProcAddress(vmm_, "VMR3GetState"));
+    vmGetStateName_ = reinterpret_cast<VmGetStateNameFn>(GetProcAddress(vmm_, "VMR3GetStateName"));
     if (!pgmRead_ || !pgmWrite_ || !getCpuById_ || !getGuestCr3_)
         return MemoryInitError::ExportsMissing;
     return MemoryInitError::None;
@@ -60,9 +116,9 @@ MemoryInitError GuestMemory::CaptureVm() {
     const bool enabled = created && MH_EnableHook(reinterpret_cast<LPVOID>(pgmRead_)) == MH_OK;
     if (enabled) {
         if (event) {
-            WaitForSingleObject(event, 30000);
+            WaitForSingleObject(event, 5000);
         } else {
-            for (int i = 0; i < 3000 && !g_capturedVm.load(std::memory_order_acquire); ++i)
+            for (int i = 0; i < 500 && !g_capturedVm.load(std::memory_order_acquire); ++i)
                 Sleep(10);
         }
     }
@@ -75,21 +131,52 @@ MemoryInitError GuestMemory::CaptureVm() {
     if (event) CloseHandle(event);
     if (!enabled) return MemoryInitError::HookFailed;
     vm_ = g_capturedVm.load(std::memory_order_acquire);
+    vmReady_ = false;
+    vmStateCheckedAt_ = 0;
+    ClearPageCache();
     return vm_ ? MemoryInitError::None : MemoryInitError::VmTimeout;
 }
 
 bool GuestMemory::CollectCpus() {
     cpuCount_ = 0;
+    memset(cpus_, 0, sizeof(cpus_));
+    if (!vm_ || !getCpuById_) return false;
     for (int i = 0; i < 16; ++i) {
-        void* cpu = getCpuById_(vm_, i);
+        void* cpu = SafeGetCpu(getCpuById_, vm_, i);
         if (cpu) cpus_[cpuCount_++] = cpu;
     }
     Logf("CPU count=%d", cpuCount_);
     return cpuCount_ > 0;
 }
 
+void GuestMemory::ResetVm() {
+    vm_ = nullptr;
+    cpuCount_ = 0;
+    memset(cpus_, 0, sizeof(cpus_));
+    guestCr3_ = 0;
+    vmReady_ = false;
+    vmStateCheckedAt_ = 0;
+    ClearPageCache();
+}
+
+bool GuestMemory::IsVmReady() const {
+    if (!vm_) return false;
+    const uint64_t now = GetTickCount64();
+    if (vmStateCheckedAt_ != 0 && now - vmStateCheckedAt_ < 200) return vmReady_;
+    vmStateCheckedAt_ = now;
+    const bool ready = vmGetState_ && SafeVmRunning(vmGetState_, vmGetStateName_, vm_);
+    if (ready != vmReady_) {
+        Logf("VM running state changed: %d", ready ? 1 : 0);
+        if (!ready) ClearPageCache();
+    }
+    vmReady_ = ready;
+    return vmReady_;
+}
+
 bool GuestMemory::ReadPhysical(uint64_t address, void* buffer, size_t length) const {
-    return vm_ && pgmRead_(vm_, address, buffer, length) == 0;
+    if (!vm_ || !pgmRead_ || length == 0 || !IsVmReady()) return false;
+    PgmPhysReadFn fn = pgmReadExt_ ? pgmReadExt_ : pgmRead_;
+    return SafePhysRead(fn, vm_, address, buffer, length);
 }
 
 bool GuestMemory::ReadPhysical64(uint64_t address, uint64_t& value) const {
@@ -123,28 +210,28 @@ bool GuestMemory::TranslatePage(uint64_t pageAddress, uint64_t& physicalPage) co
 }
 
 size_t GuestMemory::PageCacheSlot(uint64_t pageAddress) const {
-    return static_cast<size_t>(((pageAddress >> 12) * 0x9E3779B97F4A7C15ULL) >> 51);
+    return static_cast<size_t>(((pageAddress >> 12) * 0x9E3779B97F4A7C15ULL) >> 50);
 }
 
 GuestMemory::PageCacheEntry* GuestMemory::FindPage(uint64_t virtualPage) {
     PageCacheEntry* entry = &pageCache_[PageCacheSlot(virtualPage)];
-    if (entry->virtualPage == virtualPage && entry->physicalPage != 0 && entry->frameId == frameId_)
-        return entry;
+    if (entry->virtualPage == virtualPage && entry->frameId == frameId_) return entry;
     const uint64_t now = GetTickCount64();
     if (entry->virtualPage != virtualPage || entry->physicalPage == 0 ||
         now - entry->translatedAt > kTranslationTtlMs) {
         uint64_t physicalPage = 0;
         if (!TranslatePage(virtualPage, physicalPage)) {
-            entry->virtualPage = 0;
+            entry->virtualPage = virtualPage;
             entry->physicalPage = 0;
-            entry->frameId = 0;
-            return nullptr;
+            entry->translatedAt = now;
+            entry->frameId = frameId_;
+            return entry;
         }
         entry->virtualPage = virtualPage;
         entry->physicalPage = physicalPage;
         entry->translatedAt = now;
-        entry->frameId = 0;
     }
+    entry->frameId = 0;
     return entry;
 }
 
@@ -158,16 +245,19 @@ bool GuestMemory::Read(uint64_t address, void* buffer, size_t length) {
         const size_t chunk = length < pageLeft ? length : pageLeft;
 
         PageCacheEntry* entry = FindPage(virtualPage);
-        if (!entry) return false;
+        if (!entry || !entry->physicalPage) return false;
         if (entry->frameId != frameId_) {
             if (!ReadPhysical(entry->physicalPage, entry->data, sizeof(entry->data))) {
+                entry->virtualPage = 0;
                 entry->physicalPage = 0;
                 entry->frameId = 0;
                 entry = FindPage(virtualPage);
-                if (!entry || !ReadPhysical(entry->physicalPage, entry->data, sizeof(entry->data))) {
+                if (!entry || !entry->physicalPage ||
+                    !ReadPhysical(entry->physicalPage, entry->data, sizeof(entry->data))) {
                     if (entry) {
+                        entry->virtualPage = virtualPage;
                         entry->physicalPage = 0;
-                        entry->frameId = 0;
+                        entry->frameId = frameId_;
                     }
                     return false;
                 }
@@ -183,10 +273,14 @@ bool GuestMemory::Read(uint64_t address, void* buffer, size_t length) {
 }
 
 bool GuestMemory::WriteU32(uint64_t address, uint32_t value) {
-    if (!vm_ || !pgmWrite_ || !guestCr3_) return false;
+    if (!vm_ || !pgmWrite_ || !guestCr3_ || !IsVmReady()) return false;
     PageCacheEntry* entry = FindPage(address & ~0xFFFULL);
-    if (!entry) return false;
-    if (pgmWrite_(vm_, entry->physicalPage + (address & 0xFFFu), &value, sizeof(value)) != 0) {
+    if (!entry || !entry->physicalPage) return false;
+    if (entry->frameId == frameId_ &&
+        std::memcmp(entry->data + (address & 0xFFFu), &value, sizeof(value)) == 0)
+        return true;
+    PgmPhysWriteFn fn = pgmWriteExt_ ? pgmWriteExt_ : pgmWrite_;
+    if (!SafePhysWrite(fn, vm_, entry->physicalPage + (address & 0xFFFu), &value, sizeof(value))) {
         entry->physicalPage = 0;
         entry->frameId = 0;
         return false;
@@ -223,7 +317,7 @@ void GuestMemory::SetCr3(uint64_t cr3) {
     }
 }
 
-void GuestMemory::ClearPageCache() {
+void GuestMemory::ClearPageCache() const {
     for (PageCacheEntry& entry : pageCache_) {
         entry.virtualPage = 0;
         entry.physicalPage = 0;
@@ -233,8 +327,8 @@ void GuestMemory::ClearPageCache() {
 }
 
 uint64_t GuestMemory::Cr3ForCpu(int cpu) const {
-    if (!getGuestCr3_ || cpu < 0 || cpu >= cpuCount_) return 0;
-    return getGuestCr3_(cpus_[cpu]) & 0x000FFFFFFFFFF000ULL;
+    if (!getGuestCr3_ || cpu < 0 || cpu >= cpuCount_ || !IsVmReady()) return 0;
+    return SafeGetCr3(getGuestCr3_, cpus_[cpu]) & 0x000FFFFFFFFFF000ULL;
 }
 
 }

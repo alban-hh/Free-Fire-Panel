@@ -2,6 +2,8 @@
 #include "Log.h"
 #include "Offsets.h"
 
+#include <cstring>
+
 namespace reader {
 
 Aimbot::~Aimbot() {
@@ -17,12 +19,13 @@ Aimbot::SwapState* Aimbot::Find(uint32_t target) {
 bool Aimbot::Restore(SwapState& state) {
     if (!state.applied) return true;
     uint32_t current = 0;
-    if (!memory_.ReadU32(static_cast<uint64_t>(state.target) + OFF_LOCKED_AIMING_COLLIDER, current))
+    if (!memory_.ReadU32(static_cast<uint64_t>(state.target) + OFF_LOCKED_AIMING_COLLIDER, current) ||
+        (current == state.head &&
+         !memory_.WriteU32(static_cast<uint64_t>(state.target) + OFF_LOCKED_AIMING_COLLIDER,
+                           state.original))) {
+        ++state.failures;
         return false;
-    if (current == state.head &&
-        !memory_.WriteU32(static_cast<uint64_t>(state.target) + OFF_LOCKED_AIMING_COLLIDER,
-                          state.original))
-        return false;
+    }
     state = {};
     return true;
 }
@@ -30,10 +33,16 @@ bool Aimbot::Restore(SwapState& state) {
 void Aimbot::RestoreAll() {
     const int previous = count_;
     for (int i = 0; i < count_;) {
-        if (Restore(swaps_[i])) swaps_[i] = swaps_[--count_];
+        if (Restore(swaps_[i]) || swaps_[i].failures >= 15) swaps_[i] = swaps_[--count_];
         else ++i;
     }
     if (previous > 0 && count_ == 0) Logf("aimbot restored all enemy colliders");
+}
+
+void Aimbot::Reset() {
+    RestoreAll();
+    count_ = 0;
+    memset(swaps_, 0, sizeof(swaps_));
 }
 
 void Aimbot::Service(const ffx::SharedState& shared, uint64_t matchAddress,

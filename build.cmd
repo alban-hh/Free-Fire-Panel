@@ -12,12 +12,25 @@ mkdir build
 rc /nologo /i src\menu /fo build\FFMenu.res src\menu\FFMenu.rc
 if errorlevel 1 exit /b %errorlevel%
 
-cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
+cl /nologo /std:c++17 /EHsc /O2 /MT /W3 /bigobj /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
   src\menu\main.cpp src\menu\App.cpp src\menu\Injector.cpp src\menu\Overlay.cpp ^
-  src\menu\SharedClient.cpp src\menu\UiUtils.cpp build\FFMenu.res ^
-  /I src /Fo:build\ /Fe:bin\BaniRegedit.exe ^
+  src\menu\SharedClient.cpp src\menu\UiUtils.cpp ^
+  third_party\imgui\imgui.cpp third_party\imgui\imgui_draw.cpp ^
+  third_party\imgui\imgui_tables.cpp third_party\imgui\imgui_widgets.cpp ^
+  third_party\imgui\backends\imgui_impl_win32.cpp third_party\imgui\backends\imgui_impl_dx11.cpp ^
+  third_party\imgui-menu\src\menu\header.cpp third_party\imgui-menu\src\menu\layout.cpp ^
+  third_party\imgui-menu\src\menu\menu.cpp third_party\imgui-menu\src\menu\pages.cpp ^
+  third_party\imgui-menu\src\menu\scroll.cpp third_party\imgui-menu\src\menu\sidebar.cpp ^
+  third_party\imgui-menu\src\menu\tabs.cpp third_party\imgui-menu\src\menu\window.cpp ^
+  third_party\imgui-menu\src\theme\fonts.cpp ^
+  third_party\imgui-menu\src\ui\button.cpp third_party\imgui-menu\src\ui\checkbox.cpp ^
+  third_party\imgui-menu\src\ui\controls.cpp third_party\imgui-menu\src\ui\draw.cpp ^
+  third_party\imgui-menu\src\ui\section.cpp third_party\imgui-menu\src\ui\slider.cpp ^
+  build\FFMenu.res ^
+  /I src /I third_party\imgui /I third_party\imgui-menu\include ^
+  /I third_party\imgui-menu\src /I third_party\imgui-menu\generated /Fo:build\ /Fe:bin\BaniRegedit.exe ^
   /link /SUBSYSTEM:WINDOWS /OUT:bin\BaniRegedit.exe /MANIFEST:NO ^
-  user32.lib gdi32.lib psapi.lib advapi32.lib winmm.lib
+  user32.lib gdi32.lib psapi.lib advapi32.lib winmm.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib
 if errorlevel 1 exit /b %errorlevel%
 
 mt /nologo /manifest src\menu\FFMenu.manifest /outputresource:bin\BaniRegedit.exe;1

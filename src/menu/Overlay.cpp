@@ -96,7 +96,8 @@ void DrawSegments(HDC dc, const Segment* segments, int count, HPEN shadowPen, HP
 
 bool SameOptions(const menu::OverlayOptions& a, const menu::OverlayOptions& b) {
     return a.boxes == b.boxes && a.skeleton == b.skeleton && a.names == b.names &&
-           a.health == b.health && a.team == b.team && a.maxDistance == b.maxDistance;
+           a.health == b.health && a.team == b.team && a.lines == b.lines &&
+           a.counter == b.counter && a.maxDistance == b.maxDistance;
 }
 
 }
@@ -109,6 +110,9 @@ Overlay::~Overlay() {
 
 bool Overlay::Create(HINSTANCE instance, HFONT font) {
     font_ = font;
+    counterFont_ = CreateFontW(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                               DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WindowProc;
@@ -161,6 +165,8 @@ void Overlay::Destroy() {
     if (shadowPen_) DeleteObject(shadowPen_);
     if (blackBrush_) DeleteObject(blackBrush_);
     if (healthBackBrush_) DeleteObject(healthBackBrush_);
+    if (counterFont_) DeleteObject(counterFont_);
+    counterFont_ = nullptr;
     shadowPen_ = nullptr;
     blackBrush_ = nullptr;
     healthBackBrush_ = nullptr;
@@ -248,13 +254,31 @@ void Overlay::Draw(HDC dc, int width, int height) {
 void Overlay::DrawContent(HDC dc, int width, int height) {
     RECT all{0, 0, width, height};
     FillRect(dc, &all, blackBrush_);
-    if (!snapshotValid_ || snapshot_.state != ffx::STATE_IN_MATCH || snapshot_.playerCount == 0)
-        return;
+    if (!snapshotValid_ || snapshot_.state != ffx::STATE_IN_MATCH) return;
 
     HGDIOBJ oldFont = SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
     const int count = std::min<int>(snapshot_.playerCount, ffx::MAX_PLAYERS);
-    for (int i = 0; i < count; ++i) DrawPlayer(dc, width, height, snapshot_.players[i]);
+    int enemiesDrawn = 0;
+    for (int i = 0; i < count; ++i)
+        if (DrawPlayer(dc, width, height, snapshot_.players[i])) ++enemiesDrawn;
+
+    if (options_.counter) {
+        HGDIOBJ oldFontObj = SelectObject(dc, counterFont_ ? counterFont_ : font_);
+        wchar_t text[32]{};
+        swprintf_s(text, L"Enemies: %d", enemiesDrawn);
+        SIZE size{};
+        GetTextExtentPoint32W(dc, text, static_cast<int>(wcslen(text)), &size);
+        const int x = width / 2 - size.cx / 2;
+        const int y = 12;
+        SetTextColor(dc, COLOR_SHADOW);
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = -2; dy <= 2; ++dy)
+                if (dx || dy) TextOutW(dc, x + dx, y + dy, text, static_cast<int>(wcslen(text)));
+        SetTextColor(dc, RGB(255, 255, 255));
+        TextOutW(dc, x, y, text, static_cast<int>(wcslen(text)));
+        SelectObject(dc, oldFontObj);
+    }
     SelectObject(dc, oldFont);
 }
 
@@ -279,11 +303,11 @@ const Overlay::CachedName& Overlay::GetCachedName(HDC dc, uint64_t address, cons
     return entry;
 }
 
-void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) {
+bool Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapshot& player) {
     using namespace ffx;
-    if ((player.flags & FLAG_TEAMMATE) && !options_.team) return;
-    if (player.flags & FLAG_DEAD) return;
-    if (options_.maxDistance > 0 && player.distance > static_cast<float>(options_.maxDistance)) return;
+    if ((player.flags & FLAG_TEAMMATE) && !options_.team) return false;
+    if (player.flags & FLAG_DEAD) return false;
+    if (options_.maxDistance > 0 && player.distance > static_cast<float>(options_.maxDistance)) return false;
 
     const int colorIndex = (player.flags & FLAG_TEAMMATE) ? 1 : (player.flags & FLAG_KNOCKED) ? 2 : 0;
     float sx[MAX_BONE_POINTS]{}, sy[MAX_BONE_POINTS]{};
@@ -294,19 +318,25 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
         if (!IsZeroVec(player.bones[b]))
             valid[b] = ProjectPoint(snapshot_.view, player.bones[b], halfWidth, halfHeight, sx[b], sy[b]);
     }
-    if (!valid[BONE_HEAD]) return;
+    if (!valid[BONE_HEAD]) return false;
 
     float top = sy[BONE_HEAD], bottom = top;
     for (int b : {BONE_HIPS, BONE_KNEE_A, BONE_KNEE_B, BONE_FOOT_A, BONE_FOOT_B})
         if (valid[b]) bottom = std::max(bottom, sy[b]);
-    if (bottom < top + 8.0f) return;
+    if (bottom < top + 8.0f) return false;
 
     const float boxHeight = bottom - top;
     const float boxWidth = boxHeight * 0.48f;
     const float left = sx[BONE_HEAD] - boxWidth * 0.5f;
     const float right = sx[BONE_HEAD] + boxWidth * 0.5f;
     const float topY = top, bottomY = bottom;
-    if (right < -32 || left > width + 32 || bottomY < -32 || topY > height + 32) return;
+    if (right < -32 || left > width + 32 || bottomY < -32 || topY > height + 32) return false;
+
+    if (options_.lines && !(player.flags & FLAG_TEAMMATE)) {
+        Segment line{static_cast<int>(width * 0.5f), 0,
+                     static_cast<int>((left + right) * 0.5f), static_cast<int>(topY)};
+        DrawSegments(dc, &line, 1, shadowPen_, thinPens_[0]);
+    }
 
     if (options_.skeleton && (player.flags & FLAG_SKELETON_VALID)) {
         Segment segments[20]{};
@@ -370,6 +400,7 @@ void Overlay::DrawPlayer(HDC dc, int width, int height, const ffx::PlayerSnapsho
             TextOutW(dc, textX, textY, cached.wide.c_str(), static_cast<int>(cached.wide.size()));
         }
     }
+    return !(player.flags & FLAG_TEAMMATE);
 }
 
 LRESULT CALLBACK Overlay::WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

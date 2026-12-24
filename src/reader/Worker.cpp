@@ -51,115 +51,158 @@ unsigned __stdcall RunWorkerBody() {
         Sleep(500);
     }
 
-    for (;;) {
-        shared.SetStatus(ffx::STATE_WAITING_VM, "Waiting for BstkVMM to hand us the VM handle...");
-        const MemoryInitError result = memory.CaptureVm();
-        if (result != MemoryInitError::None) {
-            ReportMemoryError(shared, result);
-            Sleep(1500);
-            continue;
-        }
-        if (!memory.CollectCpus()) {
-            ReportMemoryError(shared, MemoryInitError::NoCpus);
-            Sleep(500);
-            continue;
-        }
-        break;
-    }
-
-    shared.SetVmInfo(memory.vmHandle(), memory.firstCpuHandle(), static_cast<uint32_t>(memory.cpuCount()));
-    Logf("captured pVM=0x%llX", static_cast<unsigned long long>(memory.vmHandle()));
-
     GameReader game(memory);
-    auto scanForGame = [&]() {
-        shared.SetStatus(ffx::STATE_SCANNING, "Walking the game's page tables for libil2cpp.so...");
-        for (;;) {
+    Aimbot aimbot(memory);
+    ffx::PlayerSnapshot players[ffx::MAX_PLAYERS]{};
+
+    bool recaptureVm = true;
+    for (;;) {
+        if (recaptureVm) {
+            for (;;) {
+                memory.ResetVm();
+                shared.SetStatus(ffx::STATE_WAITING_VM, "Waiting for BstkVMM to hand us the VM handle...");
+                const MemoryInitError result = memory.CaptureVm();
+                if (result == MemoryInitError::None && memory.CollectCpus()) break;
+                ReportMemoryError(shared, result == MemoryInitError::None ? MemoryInitError::NoCpus : result);
+                Sleep(1500);
+            }
+            shared.SetVmInfo(memory.vmHandle(), memory.firstCpuHandle(), static_cast<uint32_t>(memory.cpuCount()));
+            Logf("captured pVM=0x%llX", static_cast<unsigned long long>(memory.vmHandle()));
+        }
+
+        while (!memory.IsVmReady()) {
+            aimbot.Reset();
+            shared.SetStatus(ffx::STATE_WAITING_VM, "VM is not running - waiting for emulator...");
+            Sleep(500);
+        }
+
+        bool found = false;
+        while (memory.IsVmReady()) {
             memory.BeginFrame();
+            shared.SetStatus(ffx::STATE_SCANNING, "Walking the game's page tables for libil2cpp.so...");
             if (game.FindGame()) {
-                shared.SetGameInfo(game.addresses(), static_cast<uint32_t>(memory.preferredCpu()));
-                return;
+                found = true;
+                break;
             }
             Logf("page-table scan did not find the game chain; retrying");
             shared.TouchHeartbeat();
-            Sleep(250);
+            Sleep(500);
         }
-    };
-    scanForGame();
-    Logf("game chain ready: variant=%d base=0x%llX",
-         game.addresses().chainVariant, static_cast<unsigned long long>(game.addresses().base));
+        if (!found) {
+            recaptureVm = true;
+            continue;
+        }
 
-    ffx::PlayerSnapshot players[ffx::MAX_PLAYERS]{};
-    int playerCount = 0;
-    int chainFailures = 0;
-    Aimbot aimbot(memory);
-    uint64_t lastKeepAlive = 0;
+        shared.SetGameInfo(game.addresses(), static_cast<uint32_t>(memory.preferredCpu()));
+        Logf("game chain ready: variant=%d base=0x%llX",
+             game.addresses().chainVariant, static_cast<unsigned long long>(game.addresses().base));
 
-    for (;;) {
-        const uint64_t frameStart = GetTickCount64();
-        auto keepAlive = [&]() {
-            if (frameStart - lastKeepAlive >= 150) {
-                lastKeepAlive = frameStart;
-                shared.TouchHeartbeat();
-            }
-        };
+        int playerCount = 0;
+        int chainFailures = 0;
+        int dataFailures = 0;
+        bool vmLost = false;
+        bool rescanGame = false;
+        uint64_t lastKeepAlive = 0;
 
-        memory.BeginFrame();
-        aimbot.Service(*shared.data(), game.matchAddress(), players, playerCount);
-        if (!game.ReadChain()) {
-            keepAlive();
-            if (++chainFailures >= 300) {
-                aimbot.Reset();
+        while (!vmLost && !rescanGame) {
+            const uint64_t frameStart = GetTickCount64();
+            auto keepAlive = [&]() {
+                if (GetTickCount64() - lastKeepAlive >= 150) {
+                    lastKeepAlive = GetTickCount64();
+                    shared.TouchHeartbeat();
+                }
+            };
+            auto pauseMatch = [&](uint32_t state, const char* text, int sleepMs) {
                 playerCount = 0;
-                scanForGame();
-                chainFailures = 0;
+                aimbot.Service(*shared.data(), 0, nullptr, 0);
+                shared.PublishEmpty(state, text, game.addresses());
+                if (sleepMs > 0) Sleep(sleepMs);
+            };
+
+            memory.BeginFrame();
+            if (!memory.IsVmReady()) {
+                playerCount = 0;
+                aimbot.Reset();
+                shared.PublishEmpty(ffx::STATE_WAITING_VM, "VM stopped - reader paused", game.addresses());
+                vmLost = true;
+                break;
             }
-            Sleep(5);
-            continue;
-        }
-        chainFailures = 0;
 
-        if (game.matchAddress() == 0) {
-            playerCount = 0;
-            shared.PublishEmpty(ffx::STATE_IN_LOBBY, "Lobby - waiting for a match", game.addresses());
-            Sleep(100);
-            continue;
+            if (!game.ReadChain()) {
+                ++chainFailures;
+                if (chainFailures % 30 == 0) memory.ClearPageCache();
+                if (chainFailures >= 200) {
+                    shared.PublishEmpty(ffx::STATE_SCANNING, "Game closed or reloading - rescanning...",
+                                        game.addresses());
+                    game.InvalidateChain();
+                    rescanGame = true;
+                    break;
+                }
+                keepAlive();
+                pauseMatch(ffx::STATE_SCANNING, "Reconnecting to game...", 20);
+                continue;
+            }
+            chainFailures = 0;
+
+            if (game.matchAddress() == 0) {
+                dataFailures = 0;
+                pauseMatch(ffx::STATE_IN_LOBBY, "Lobby - waiting for a match", 100);
+                continue;
+            }
+
+            uint32_t local = 0;
+            const MatchPlayerResult playerResult = game.ReadMatchPlayer(local);
+            if (playerResult == MatchPlayerResult::Lobby) {
+                dataFailures = 0;
+                pauseMatch(ffx::STATE_IN_LOBBY, "Lobby - waiting for a match", 100);
+                continue;
+            }
+            if (playerResult != MatchPlayerResult::Ready) {
+                ++dataFailures;
+                if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
+                pauseMatch(ffx::STATE_IN_LOBBY, "Match loading - waiting...", 50);
+                continue;
+            }
+
+            float view[16]{};
+            if (!game.ReadView(local, view)) {
+                ++dataFailures;
+                if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
+                pauseMatch(ffx::STATE_IN_LOBBY, "Waiting for match camera...", 25);
+                continue;
+            }
+
+            const int count = game.BuildPlayers(local, view, static_cast<int>(shared.data()->maxDistance), players);
+            if (count < 0) {
+                ++dataFailures;
+                if (dataFailures >= 600) { game.InvalidateChain(); rescanGame = true; break; }
+                pauseMatch(ffx::STATE_IN_LOBBY, "Match data loading...", 25);
+                continue;
+            }
+
+            dataFailures = 0;
+            playerCount = count;
+            aimbot.Service(*shared.data(), game.matchAddress(), players, playerCount);
+
+            int enemies = 0;
+            for (int i = 0; i < count; ++i)
+                if ((players[i].flags & ffx::FLAG_TEAMMATE) == 0 &&
+                    (players[i].flags & ffx::FLAG_DEAD) == 0) ++enemies;
+            shared.PublishMatch(local, count, enemies, view, players, game.addresses());
+
+            const uint64_t elapsed = GetTickCount64() - frameStart;
+            if (elapsed < 16) Sleep(static_cast<DWORD>(16 - elapsed));
+            else SwitchToThread();
         }
 
-        uint32_t local = 0;
-        const MatchPlayerResult playerResult = game.ReadMatchPlayer(local);
-        if (playerResult == MatchPlayerResult::Lobby) {
-            playerCount = 0;
-            shared.PublishEmpty(ffx::STATE_IN_LOBBY, "Lobby - waiting for a match", game.addresses());
-            Sleep(100);
-            continue;
-        }
-        if (playerResult != MatchPlayerResult::Ready) {
-            keepAlive();
-            Sleep(5);
-            continue;
-        }
-
-        float view[16]{};
-        if (!game.ReadView(local, view)) {
-            keepAlive();
-            Sleep(5);
-            continue;
-        }
-        const int count = game.BuildPlayers(local, view, static_cast<int>(shared.data()->maxDistance), players);
-        if (count < 0) {
-            keepAlive();
-            Sleep(5);
-            continue;
-        }
-        playerCount = count;
-        int enemies = 0;
-        for (int i = 0; i < count; ++i)
-            if ((players[i].flags & ffx::FLAG_TEAMMATE) == 0) ++enemies;
-        shared.PublishMatch(local, count, enemies, view, players, game.addresses());
-
-        const uint64_t elapsed = GetTickCount64() - frameStart;
-        if (elapsed < 16) Sleep(static_cast<DWORD>(16 - elapsed));
-        else SwitchToThread();
+        aimbot.Reset();
+        playerCount = 0;
+        recaptureVm = vmLost;
+        if (!vmLost) memory.ClearPageCache();
+        if (rescanGame || vmLost)
+            shared.PublishEmpty(vmLost ? ffx::STATE_WAITING_VM : ffx::STATE_SCANNING,
+                                vmLost ? "VM not running - waiting..." : "Game reloading - scanning...",
+                                game.addresses());
     }
 }
 

@@ -33,6 +33,7 @@ public:
 
     uint64_t matchAddress() const { return addresses_.match; }
     const GameAddresses& addresses() const { return addresses_; }
+    void InvalidateChain() { addresses_.match = 0; addresses_.game = 0; addresses_.gameFacade = 0; lastLocalHeadAt_ = 0; }
 
 private:
     bool TryChain(uint32_t base, int variant, uint32_t& facade,

@@ -192,7 +192,10 @@ bool GameReader::TryChain(uint32_t base, int variant, uint32_t& facade,
 bool GameReader::ReadChain() {
     uint32_t facade = 0, statics = 0, game = 0, match = 0;
     const uint32_t base = static_cast<uint32_t>(addresses_.base);
-    if (!TryChain(base, addresses_.chainVariant, facade, statics, game, match)) return false;
+    if (!TryChain(base, addresses_.chainVariant, facade, statics, game, match)) {
+        InvalidateChain();
+        return false;
+    }
     addresses_.gameFacade = facade;
     addresses_.game = game;
     addresses_.match = match;
